@@ -9,7 +9,7 @@ in{
       default = false;
       example = true;
       description = ''
-        Whether or not to enable the Radarr service.
+        Whether or not to enable the Plex service.
         '';
     };
 
@@ -41,7 +41,13 @@ in{
       dataDir = cfg.dataDir;
       openFirewall = cfg.openFirewall;
       user = "plex";
-      group = "vboxsf";
+      group = "media";
     };
+		services.caddy = {
+			enable = true;
+			virtualHosts."http://mos.tatchi.org".extraConfig = ''
+				respond "Hello, world!"
+			'';	
+  	};
   };
 }

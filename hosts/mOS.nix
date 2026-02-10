@@ -1,44 +1,50 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, modulesPath, ... }:
 
 {
   imports =
-    [ # Include the results of the hardware scan.
-      ./hardware-configuration.nix
+    [
       ../modules/default.nix
+      ../modules/media.nix
+      (modulesPath + "/profiles/qemu-guest.nix")
     ];
-  plexmodule = {
-    enable = true;
-  };
-  radarrmodule.enable = true;
-  
 
-  # Use the systemd-boot EFI boot loader.
-  boot.loader.systemd-boot.enable = true;
-  boot.loader.efi.canTouchEfiVariables = true;
+  #IMPORT OF hardware-configuration.nix
+    boot.initrd.availableKernelModules = [ "ata_piix" "uhci_hcd" "virtio_pci"
+"virtio_scsi" "sd_mod" "sr_mod"];
+    boot.initrd.kernelModules = ["nfs" ];
+		boot.initrd.supportedFilesystems =["nfs"];
+    #boot.kernelModules = [ ];
+    #boot.extraModulePackages = [ ];
 
-  networking.hostName = "mOS"; # Define your hostname.
+    fileSystems."/" =
+      { device = "/dev/disk/by-uuid/c78b2723-849c-4fe8-9feb-a06f1ca30666";
+        fsType = "ext4";
+      };
 
-  # Set your time zone.
-  time.timeZone = "US/Michigan";
+    swapDevices =
+      [ { device = "/dev/disk/by-uuid/cfbb275f-19e3-462a-ade4-8bd3d85107a9"; }
+      ];
 
-  # Define a user account. Don't forget to set a password with ‘passwd’.
+    # Enables DHCP on each ethernet and wireless interface. In case of scripted networking
+    # (the default) this is the recommended approach. When using systemd-networkd it's
+    # still possible to use this option, but it's recommended to use it in conjunction
+    # with explicit per-interface declarations with `networking.interfaces.<interface>.useDHCP`.
+    networking.useDHCP = lib.mkDefault true;
+	networking.firewall.allowedTCPPorts = [ 80 443 ];
+    # networking.interfaces.ens18.useDHCP = lib.mkDefault true;
+
+    nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
+
+  #END OF IMPORT OF hardware-configuration.nix
+  nixpkgs.config.allowUnfree = true; # Plex is unfree
+
+  ###SHELL
   programs.zsh.enable = true;
   users.defaultUserShell = pkgs.zsh;
-  users.users.lalobied = {
-    isNormalUser = true;
-    home = "/home/lalobied";
-    extraGroups = [ "wheel" ]; # Enable ‘sudo’ for the user.
-  # packages = with pkgs; [       tree ];
-  };
 
-  # List packages installed in system profile.
-  # You can use https://search.nixos.org/ to find more packages (and options).
-
-  # Enable the Flakes feature and the accompanying new nix command-line tool
+  ###OS TOOLS
   nix.settings.experimental-features = ["nix-command" "flakes"];
   environment.systemPackages = with pkgs; [
-    # Flakes clones its dependencies through the git command so
-    # git must be installed first
     git
     curl
     zip
@@ -46,46 +52,66 @@
     wget
     screen
     nmap
+		traceroute
+		wireguard-tools
+		nfs-utils
   ];
 
-  # List services that you want to enable:
-
-  # Enable the OpenSSH daemon.
-  services.openssh = {
+  ### MEDIA OPTIONS
+  media = {
     enable = true;
-    ports = [55];
-    settings = {
-      PasswordAuthentication = true;
-      AllowUsers = null;
-      UseDns = true;
-    };
+		vpn.enable = true;
   };
-  
-  nixpkgs.config.allowUnfree = true; # Plex is unfree
+  users.groups.media = { };
 
-  # Copy the NixOS configuration file and link it from the resulting system
-  # (/run/current-system/configuration.nix). This is useful in case you
-  # accidentally delete configuration.nix.
-  # system.copySystemConfiguration = true;
+  ### SSH
+  sshmodule = {
+    enable = true;
+    port = [55];
+  };
 
-  # This option defines the first version of NixOS you have installed on this particular machine,
-  # and is used to maintain compatibility with application data (e.g. databases) created on older NixOS versions.
-  #
-  # Most users should NEVER change this value after the initial install, for any reason,
-  # even if you've upgraded your system to a new NixOS release.
-  #
-  # This value does NOT affect the Nixpkgs version your packages and OS are pulled from,
-  # so changing it will NOT upgrade your system - see https://nixos.org/manual/nixos/stable/#sec-upgrading for how
-  # to actually do that.
-  #
-  # This value being lower than the current NixOS release does NOT mean your system is
-  # out of date, out of support, or vulnerable.
-  #
-  # Do NOT change this value unless you have manually inspected all the changes it would make to your configuration,
-  # and migrated your data accordingly.
-  #
-  # For more information, see `man configuration.nix` or https://nixos.org/manual/nixos/stable/options#opt-system.stateVersion .
-  system.stateVersion = "25.05"; # Did you read the comment?
+  # Use the systemd-boot EFI boot loader.
+  #boot.loader.systemd-boot.enable = true;
+  #boot.loader.efi.canTouchEfiVariables = true;
+  boot.loader.grub.enable = true;
+  boot.loader.grub.device = "/dev/sda";
 
+  networking = {
+    hostName = "mOS"; # Define your hostname.
+    nameservers = ["1.1.1.1" "1.0.0.1"];
+    interfaces.ens18.ipv4.addresses = [{
+      address = "192.168.5.106";
+      prefixLength = 16;
+    }];
+    defaultGateway = {
+      address = "192.168.4.1";
+	    interface = "ens18";
+	  };
+  };
+
+  fileSystems."/run/media/media" = {
+    device = "192.168.5.114:/var/nfs/shared/media";
+		fsType = "nfs";
+    options = [
+			#"bind"
+      "defaults"
+      #"user"
+      "rw"
+      "nofail"
+      "exec"
+      "relatime"
+    ];
+  };
+
+  # Set your time zone.
+  time.timeZone = "US/Michigan";
+
+  # Define a user account. Don't forget to set a password with ‘passwd’.
+  users.users.lalobied = {
+    isNormalUser = true;
+    home = "/home/lalobied";
+    extraGroups = [ "wheel" "media" ]; # Enable ‘sudo’ for the user.
+  };
+
+  system.stateVersion = "25.05";
 }
-
