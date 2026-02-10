@@ -24,7 +24,7 @@
     ];
 
     shellAliases = {
-      ls = "ls -h --color=auto --group-directories-first";
+      ls = "ls -h --color=auto";
       ll = "ls -alF";
       pingt = "ping -c 5 google.com";
       gitlog = "git log --graph --abbrev-commit --decorate
