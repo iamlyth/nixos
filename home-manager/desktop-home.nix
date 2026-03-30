@@ -1,10 +1,11 @@
-{config, pkgs, ...}:
+{config, pkgs, lib, ...}:
 {
   imports = [
 		./repo/zsh.nix
 		./repo/nvim.nix
 		./repo/gnome.nix
 		./repo/lutris.nix
+		./repo/gruvbox.nix
   ];
 	nvimmodule = {
 		enable = true;
@@ -16,9 +17,10 @@
 	lutrismodule = {
 		enable = true;
 	};
-  #home.file.".config/Mumble/Mumble/mumble_settings.json" = {
-  #  text = builtins.readFile ../config/mumble_settings.json;
-  #  executable = false;
-  #};
+
+	gruvboxmodule = {
+		enable = true;
+	};
+
   home.stateVersion = "25.05";
 }

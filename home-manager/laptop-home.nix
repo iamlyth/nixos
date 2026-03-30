@@ -1,9 +1,10 @@
-{config, pkgs, ...}:
+{config, pkgs, lib, ...}:
 {
   imports = [
 		./repo/zsh.nix
 		./repo/nvim.nix
 		./repo/gnome.nix
+		./repo/gruvbox.nix
   ];
 	nvimmodule = {
 		enable = true;
@@ -12,5 +13,9 @@
 		enable = true;
 		lite = false;
 	};
+	gruvboxmodule = {
+		enable = true;
+	};
+
   home.stateVersion = "25.11";
 }
