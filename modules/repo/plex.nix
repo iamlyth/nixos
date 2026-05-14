@@ -2,7 +2,7 @@
 with lib; let
   cfg = config.plexmodule;
   defaultPort = 32400;
-in{
+in {
   options.plexmodule = {
     enable = mkOption {
       type = types.bool;
@@ -43,11 +43,11 @@ in{
       user = "plex";
       group = "media";
     };
-		services.caddy = {
-			enable = true;
-			virtualHosts."http://mos.tatchi.org".extraConfig = ''
-				respond "Hello, world!"
-			'';	
-  	};
+    services.caddy = {
+      enable = true;
+      virtualHosts."http://mos.tatchi.org".extraConfig = ''
+        respond "Hello, world!"
+      '';  
+    };
   };
 }
