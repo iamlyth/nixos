@@ -5,7 +5,9 @@
     ./repo/nvim.nix
     ./repo/gnome.nix
     ./repo/gruvbox.nix
+    ./repo/python.nix
     ./repo/ghostty.nix
+    ./repo/tmux.nix
   ];
   nvimmodule = {
     enable = true;
@@ -17,7 +19,13 @@
   gruvboxmodule = {
     enable = true;
   };
+  pythonmodule = {
+    enable = true;
+  };
   ghosttymodule = {
+    enable = true;
+  };
+  tmuxmodule = {
     enable = true;
   };
 

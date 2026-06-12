@@ -8,7 +8,9 @@
     ./repo/gruvbox.nix
     ./repo/pi.nix
     ./repo/python.nix
+    ./repo/rust.nix
     ./repo/ghostty.nix
+    ./repo/tmux.nix
   ];
   nvimmodule = {
     enable = true;
@@ -29,7 +31,13 @@
   pythonmodule = {
     enable = true;
   };
+  rustmodule = {
+    enable = true;
+  };
   ghosttymodule = {
+    enable = true;
+  };
+  tmuxmodule = {
     enable = true;
   };
   home.stateVersion = "25.11";
