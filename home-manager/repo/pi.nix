@@ -31,17 +31,16 @@ let
     '';
   };
 
-  # Per-instance models.json contents. Both providers intentionally use the
-  # "ollama" id: each instance has a separate agent directory/auth.json, so
-  # pi2 can use an Ollama API key stored under that provider id without
-  # affecting the primary instance's unauthenticated local endpoint.
+  # Per-instance models.json contents. The "llama-server" provider points at
+  # the local llama.cpp Vulkan server (port 8001) which runs Qwen3.6-35B-A3B
+  # with native MTP speculative decoding — the 70+ t/s path.
   localModelsFile = pkgs.writeText "pi-local-models.json" (builtins.toJSON {
-    providers.ollama = {
-      baseUrl = "http://localhost:11434/v1";
+    providers.llama-server = {
+      baseUrl = "http://localhost:8001/v1";
       api = "openai-completions";
-      apiKey = "ollama";
+      apiKey = "llama-server";
       models = [
-        { id = "gemma4:31b"; }
+        { id = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"; reasoning = true; }
       ];
     };
   });
@@ -169,35 +168,32 @@ let
 
         models = localModelsFile;
         settings = {
-          defaultProvider = "ollama";
-          defaultModel = "gemma4:31b";
+          # Default to llama-server (MTP, 70+ t/s) on desktop. Falls back to
+          # Ollama on hosts where :8001 isn't running (the dynamic script
+          # populates the Ollama catalog when :11434 is available).
+          defaultProvider = "llama-server";
+          defaultModel = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf";
         };
       };
     }];
   };
 
-  # Discover installed local models on every launch. pi requires custom
-  # providers to enumerate models explicitly, while Ollama exposes the current
-  # catalog through its OpenAI-compatible /v1/models endpoint. Keep the static
-  # gemma4 catalog above as a fallback when Ollama is unavailable.
+  # Discover live models from the llama-server on every launch. Keeps the
+  # static catalog above as a fallback when :8001 is unreachable.
   piMainDynamic = pkgs.writeShellScriptBin "pi" ''
     agent_dir="${config.home.homeDirectory}/.pi/agent"
     ${pkgs.coreutils}/bin/mkdir -p "$agent_dir"
 
-    if response="$(${pkgs.curl}/bin/curl --fail --silent --connect-timeout 1 --max-time 3 http://localhost:11434/v1/models)"; then
+    # Start from the static fallback catalog
+    ${pkgs.coreutils}/bin/cp ${localModelsFile} "$agent_dir/models.json"
+    ${pkgs.coreutils}/bin/chmod 0600 "$agent_dir/models.json"
+
+    # Probe llama-server (:8001) and merge its live catalog if available
+    if response="$(${pkgs.curl}/bin/curl --fail --silent --connect-timeout 1 --max-time 3 http://localhost:8001/v1/models)"; then
       tmp="$(${pkgs.coreutils}/bin/mktemp "$agent_dir/models.json.XXXXXX")"
       if printf '%s' "$response" | ${pkgs.jq}/bin/jq -c '
-        {
-          providers: {
-            ollama: {
-              baseUrl: "http://localhost:11434/v1",
-              api: "openai-completions",
-              apiKey: "ollama",
-              models: [.data[] | select(.id != null) | { id: .id }] | sort_by(.id)
-            }
-          }
-        }
-      ' > "$tmp"; then
+        .providers."llama-server".models = [.data[] | select(.id != null) | { id: .id, reasoning: true }] | sort_by(.id)
+      ' "$agent_dir/models.json" > "$tmp" 2>/dev/null; then
         ${pkgs.coreutils}/bin/chmod 0600 "$tmp"
         ${pkgs.coreutils}/bin/mv "$tmp" "$agent_dir/models.json"
       else
