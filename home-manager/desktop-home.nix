@@ -34,7 +34,6 @@
   pimodule = {
     enable = true;
     pi.enable = true; # local ollama (gemma4:31b)
-    workspaceRoots = [ "/workspace" ];
     pi2 = {
       enable = true;
       provider = "openai-codex";

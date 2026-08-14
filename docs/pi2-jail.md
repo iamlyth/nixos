@@ -8,10 +8,14 @@ only by `home-manager/desktop-home.nix`.
 ## Effective boundary
 
 The jail keeps Bubblewrap's private PID, IPC, mount, user, UTS, and cgroup
-namespaces, private home, private `/tmp`, synthetic `/proc` and `/dev`,
-`--die-with-parent`, and `--new-session`. It does **not** expose host input,
-uinput, hidraw, GPU, display, audio, portal, system/user D-Bus, Docker, Podman,
-libvirt, or unrelated runtime sockets.
+namespaces, private home, private `/tmp`, synthetic `/proc` and `/dev`, and
+`--die-with-parent`. Both interactive Pi instances intentionally use jail.nix's
+`no-new-session` mode so their TUIs remain attached to the controlling terminal
+and receive resize events. This omits Bubblewrap's `--new-session` defense
+against terminal-session attacks such as `TIOCSTI` input injection; it does not
+relax the other namespaces. The jail does **not** expose host input, uinput,
+hidraw, GPU, display, audio, portal, system/user D-Bus, Docker, Podman, libvirt,
+or unrelated runtime sockets.
 
 The shared `network` combinator deliberately retains the host network
 namespace. Consequently the agent can reach any destination allowed by host
@@ -28,24 +32,25 @@ controls.
 
 ## Workspace policy
 
-Both `pi` and `pi2` use `pimodule.workspaceRoots`. Before starting Bubblewrap,
-the outer wrapper:
+Before starting Bubblewrap, both `pi` and `pi2` validate the launch directory
+inline in their generated outer wrappers:
 
 1. canonicalizes the launch directory;
 2. rejects `/`, the home directory, sensitive home configuration/credential
    directories, and system roots such as `/dev`, `/proc`, `/sys`, `/run`,
    `/etc`, `/nix`, `/boot`, `/usr`, and `/var`;
 3. resolves the containing Git worktree root and canonicalizes it;
-4. requires that worktree to be a strict child of one configured development
-   root (the approved root itself is never mounted); and
-5. binds exactly that worktree read-write at the stable destination
-   `/workspace/project` and changes to it.
+4. rejects linked worktrees or submodules whose Git metadata would require a
+   mount outside the project; and
+5. derives a readable, stable-per-project destination from the validated
+   worktree basename, binds exactly that worktree read-write there (for example
+   `/workspace/controller-box`), and changes to it.
 
-Canonical comparison prevents a symlink under an approved root from escaping
-the root. A non-Git directory, missing approved root, unsafe path, or path
-outside all approved roots produces a diagnostic and aborts; there is no broad
-fallback mount. The desktop profile approves `/workspace`, which is the
-workstation repository container, not an individual project.
+Any canonical Git worktree outside sensitive paths is accepted. This permits
+normal repositories such as `~/repos/controller-box` without granting the
+whole repositories directory. A non-Git or unsafe launch directory always
+produces a diagnostic and aborts before Bubblewrap starts; there is no broad
+fallback mount.
 
 ## Credentials
 
@@ -70,8 +75,15 @@ Bubblewrap then mounts only that directory, read-only, at pi2's `~/.ssh` using
 mandatory `--ro-bind` (not `--ro-bind-try`). Absence therefore fails closed both
 before launch and if the directory disappears during setup.
 
+Home Manager manages only the `factory-ssh` symlink inside this external
+directory. It points directly to `${pkgs.openssh}/bin/ssh`, updates on each
+activation when the pinned OpenSSH package changes, and remains rooted by the
+active generation. The credential, config, and host-key files remain unmanaged
+and outside Git; no manual symlink repair is required after nixpkgs updates.
+
 The dedicated client config must select its dedicated identity, set
-`UserKnownHostsFile ~/.ssh/known_hosts`, and require strict host-key checking.
+`UserKnownHostsFile ~/.ssh/known_hosts`, set `UpdateHostKeys no`, and require
+strict host-key checking.
 The pinned ED25519 host key must be verified through an authenticated channel;
 do not trust unauthenticated `ssh-keyscan` output merely because it was
 returned by the target address.
@@ -112,7 +124,7 @@ less "$outer"
 
 # The outer script's final exec names the generated pi.nix package. Resolve
 # that bin/pi and inspect it and the jail.nix Bubblewrap launcher it references.
-grep -nE 'pi-validate-workspace|pi2-ssh-runner|^exec .*/bin/pi' "$outer"
+grep -nE 'PI_JAIL_WORKSPACE_SOURCE|pi2-ssh-runner|^exec .*/bin/pi' "$outer"
 inner=$(grep -E '^exec .*/bin/pi ' "$outer" | tail -1 | awk '{gsub(/"/, "", $2); print $2}')
 printf 'inner=%s\n' "$(readlink -f "$inner")"
 less "$(readlink -f "$inner")"
@@ -126,23 +138,24 @@ used as one.
 Useful checks:
 
 ```bash
-nix build --no-link .#checks.x86_64-linux.pi-workspace-policy
 nixfmt-rfc-style --check flake.nix home-manager/desktop-home.nix \
-  home-manager/repo/pi.nix lib/pi-workspace.nix
+  home-manager/repo/pi.nix
 nix flake check
 ```
 
-When inspecting generated scripts, verify `--new-session`, mandatory
-`--ro-bind .../.config/pi2-ssh-runner .../.ssh`, the validated
-`--bind "$PI_JAIL_WORKSPACE_SOURCE" /workspace/project`, and
-`--chdir /workspace/project`. Also verify the absence of the workstation's
+When inspecting generated scripts, verify that resize-compatible mode omits
+`--new-session`, while retaining `--unshare-user`, `--unshare-ipc`,
+`--unshare-pid`, `--unshare-uts`, `--unshare-cgroup`, `--die-with-parent`, the
+mandatory `--ro-bind .../.config/pi2-ssh-runner .../.ssh`, and the validated
+`--bind "$PI_JAIL_WORKSPACE_SOURCE" "$PI_JAIL_WORKSPACE_DESTINATION"`, and
+`--chdir "$PI_JAIL_WORKSPACE_DESTINATION"`. Also verify the absence of the workstation's
 normal `.ssh`, `SSH_AUTH_SOCK`, host devices, display/DBus/container sockets,
 and unrelated `/run/user` paths.
 
 ## Optional pre-activation smoke test
 
 If the built wrapper can safely use the current user's persistent pi2 home and
-the current checkout is beneath an approved root, running `"$hm_out/home-path/bin/pi2"
+the current checkout is a safe Git worktree, running `"$hm_out/home-path/bin/pi2"
 --help` exercises validation and jail startup without switching generations.
 It is still a real agent launch, not a dry run; skip it if that is undesirable.
 Never print private-key contents during validation.
