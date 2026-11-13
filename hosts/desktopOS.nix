@@ -19,6 +19,7 @@
 
   imports = [
     ../modules/desktop.nix
+    ../modules/gnome-portals.nix
     ../modules/ssh.nix
     ../modules/ai.nix
     (modulesPath + "/installer/scan/not-detected.nix")
