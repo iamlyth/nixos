@@ -30,7 +30,7 @@
     # still possible to use this option, but it's recommended to use it in conjunction
     # with explicit per-interface declarations with `networking.interfaces.<interface>.useDHCP`.
     networking.useDHCP = lib.mkDefault true;
-  networking.firewall.allowedTCPPorts = [ 80 443 ];
+  networking.firewall.allowedTCPPorts = [ 80 443 7878 8989 6336 ];
     # networking.interfaces.ens18.useDHCP = lib.mkDefault true;
 
     nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
@@ -65,6 +65,14 @@
     plex.enable = false; # Plex moved to streamLXC (CT 127)
   };
   users.groups.media = { };
+
+  # REQUESTS — Overseerr media request manager (host network, NOT the VPN
+  # namespace: it only talks to TMDB + local services; it reaches the arrs
+  # through the nginx fronts that proxy into the namespace).
+  services.overseerr = {
+    enable = true;
+    openFirewall = true; # port 5055, for NPM proxying
+  };
 
   # SSH
   sshmodule = {
