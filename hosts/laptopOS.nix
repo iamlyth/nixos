@@ -165,7 +165,7 @@
   };
 
   # fileSystems."/home/lalobied/Cloud" = {
-  #  device = "//192.168.10.50/Personal-Drive";
+  #  device = "//10.23.10.50/Personal-Drive";
   #  fsType = "cifs";
   #  options = [
   #    "credentials=/etc/nixos/.secrets/smbcred"

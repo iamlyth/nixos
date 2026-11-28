@@ -261,13 +261,13 @@
       allowedUDPPortRanges = allowedTCPPortRanges;
     };
     hostName = "desktop"; #  Define your hostname.
-    nameservers = ["192.168.10.10"];
+    nameservers = ["10.23.10.10"];
     interfaces.enp191s0.useDHCP = true;
   };
 
 
     fileSystems."/run/media/gamestore" = {
-    device = "//192.168.10.50/gamestore";
+    device = "//10.23.10.50/gamestore";
     fsType = "cifs";
     options = [
       "credentials=/etc/nixos/.secrets/smbcred"
@@ -288,7 +288,7 @@
   };
 
   fileSystems."/home/lalobied/Cloud" = {
-    device = "//192.168.10.50/Personal-Drive";
+    device = "//10.23.10.50/Personal-Drive";
     fsType = "cifs";
     options = [
       "credentials=/etc/nixos/.secrets/smbcred"

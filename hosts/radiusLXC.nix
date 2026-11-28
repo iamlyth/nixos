@@ -28,11 +28,11 @@ in
   networking = {
     hostName = "radius";
     interfaces.eth0.ipv4.addresses = [{
-      address = "192.168.10.22";
+      address = "10.23.10.22";
       prefixLength = 24;
     }];
     defaultGateway = {
-      address = "192.168.10.1";
+      address = "10.23.10.1";
       interface = "eth0";
     };
   };

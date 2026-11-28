@@ -83,17 +83,17 @@
     enableIPv6 = false;
     nameservers = ["1.1.1.1" "1.0.0.1"];
     interfaces.ens18.ipv4.addresses = [{
-      address = "192.168.10.11";
+      address = "10.23.10.11";
       prefixLength = 24;
     }];
     defaultGateway = {
-      address = "192.168.10.1";
+      address = "10.23.10.1";
       interface = "ens18";
     };
   };
 
   fileSystems."/run/media/media" = {
-    device = "192.168.10.50:/var/nfs/shared/media";
+    device = "10.23.10.50:/var/nfs/shared/media";
     fsType = "nfs";
     options = [
       # "bind"

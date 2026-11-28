@@ -208,7 +208,7 @@ in {
 
     unifiSubnet = mkOption {
       type = types.str;
-      default = "192.168.1.0/24";
+      default = "10.23.1.0/24";
       description = "CIDR subnet of UniFi APs / controller (Management VLAN). RADIUS clients are allowed from this subnet.";
     };
 

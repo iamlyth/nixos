@@ -117,7 +117,7 @@ in {
         protocol = "both";
       }];
       accessibleFrom = [
-        "192.168.10.0/24"
+        "10.23.10.0/24"
         "127.0.0.1"
       ];
       portMappings = [
