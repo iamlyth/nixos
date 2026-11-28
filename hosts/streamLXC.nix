@@ -23,7 +23,7 @@
   # this fileSystems entry is documentation-only in an unprivileged LXC.
   # NixOS systemd manages /run as tmpfs, which overwrites Proxmox bind mounts
   # under /run/ — using /media avoids that conflict.
-  # Host-side: //192.168.10.50/media → bind ro into /media
+  # Host-side: //10.23.10.50/media → bind ro into /media
 
   # Suppress NFS rpc_pipefs mount — fails in unprivileged LXC (permission denied).
   # The bind mount from Proxmox replaces NFS-in-container entirely.

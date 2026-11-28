@@ -53,7 +53,7 @@ in
           metrics_path = "/api/prometheus";
           authorization.credentials = cfg.haAuthToken;
           static_configs = [{
-            targets = [ "192.168.10.13:8123" ];
+            targets = [ "10.23.30.50:8123" ];
           }];
         }
       ];
