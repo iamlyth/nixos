@@ -100,8 +100,7 @@ let
   # use whichever backend is running. The dynamic discovery script below
   # probes all endpoints and merges live model lists.
   #
-  # llama-server (port 8001): Qwen3.6-35B-A3B with MTP — 81 t/s
-  # llama-server-qwen38 (port 8002): Qwen3.8-27B (dense) — separate unit
+  # llama-server (port 8001): Inkling-2-Mini — looped MoE, no MTP
   # ollama (port 11434): whatever models you've pulled — use for experiments
   localModelsFile = pkgs.writeText "pi-local-models.json" (
     builtins.toJSON {
@@ -111,20 +110,7 @@ let
         apiKey = "llama-server";
         models = [
           {
-            id = "Qwen3.6-35B-A3B";
-            reasoning = true;
-            contextWindow = 262144;
-            maxTokens = 262144;
-          }
-        ];
-      };
-      providers.llama-server-qwen38 = {
-        baseUrl = "http://localhost:8002/v1";
-        api = "openai-completions";
-        apiKey = "llama-server";
-        models = [
-          {
-            id = "Qwen3.8-27B";
+            id = "Inkling-2-Mini";
             reasoning = true;
             contextWindow = 262144;
             maxTokens = 262144;
@@ -136,6 +122,7 @@ let
         api = "openai-completions";
         apiKey = "ollama";
         models = [
+          { id = "inkling-2-mini"; }
           { id = "gemma4:31b"; }
         ];
       };
@@ -423,7 +410,7 @@ let
     ];
 
   # ---- Instance 1: pi (primary coding agent) ----
-  # Same config as before: context-mode + pi-subagents, gemma4:31b,
+  # Same config as before: context-mode + pi-subagents, inkling-2-mini,
   # persisted home "pi-coder", vim editor.
   piMain = inputs.pi-nix.lib.mkCodingAgent {
     inherit pkgs;
@@ -499,9 +486,9 @@ let
           settings = {
             # Ollama is the default (auto-starts at boot, always available).
             # Switch to llama-server manually in pi settings when you want
-            # MTP 81 t/s speed (after: sudo systemctl start llama-server).
+            # looped-layer inference (after: sudo systemctl start llama-server).
             defaultProvider = "ollama";
-            defaultModel = "gemma4:31b";
+            defaultModel = "inkling-2-mini";
           };
         };
       }
@@ -532,7 +519,6 @@ let
 
     for provider, url, reasoning in [
         ("llama-server", "http://localhost:8001/v1/models", True),
-        ("llama-server-qwen38", "http://localhost:8002/v1/models", True),
         ("ollama", "http://localhost:11434/v1/models", False),
     ]:
         try:
@@ -697,7 +683,7 @@ in
       enable = mkOption {
         type = types.bool;
         default = true;
-        description = "Enable the primary pi instance (local ollama, gemma4:31b).";
+        description = "Enable the primary pi instance (local ollama, inkling-2-mini).";
       };
     };
 

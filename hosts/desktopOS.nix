@@ -88,51 +88,41 @@
 
   # # # AI
   # Ollama + Open WebUI auto-start at boot (Ollama models always available).
-  # llama-server starts manually for MTP inference:
-  #   sudo systemctl start llama-server              # Qwen3.6-35B-A3B (port 8001)
+  # llama-server starts manually for looped-layer inference:
+  #   sudo systemctl start llama-server              # Inkling-2-Mini (port 8001)
   #   sudo systemctl start llama-server-single       # same, single slot, full 262k ctx (port 8001)
-  #   sudo systemctl start llama-server-qwen38-27b   # Qwen3.8-27B (port 8002)
   # llama-server and -single are mutually exclusive (share port 8001).
-  # llama-server-qwen38-27b runs independently on port 8002 — can coexist.
+  # No MTP speculative decoding — Inkling uses looped layers instead.
+  # Previous Qwen3.6/Qwen3.8 GGUF weights are kept on disk under ~/.models/
+  # but no longer referenced by the flake.
   #
   # Download model:
-  #   hf download unsloth/Qwen3.6-35B-A3B-MTP-GGUF \
-  #     --include "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf" \
-  #     --local-dir ~/.models/qwen3.6-mtp
+  #   hf download ggml-org/Inkling-2-Mini-GGUF \
+  #     --include "Inkling-2-Mini-IQ4_NL.gguf" \
+  #     --local-dir ~/.models/inkling-2-mini
   ai = {
     enable = true;
     acceleration = "rocm";
     ollama.enable = true;
     ollama.autoStart = true;
-    models = [];
+    models = [ "inkling-2-mini" ];
     idleTimeout = "5min";
 
     # FIXME: temporarily disabled — posthog broken + ctranslate2 version mismatch
     # in nixpkgs-unstable. Re-enable once PR #578265 (posthog unbreak) merges.
+    # openaiBaseUrl points to llama-server (:8001) which serves Inkling-2-Mini.
     openwebui.enable = false;
     openwebui.corsOrigin = "https://ai.tatchi.org";
     openwebui.openaiBaseUrl = "http://localhost:8001/v1";
 
     llamaServer = {
       enable = true;
-      modelPath = "/home/lalobied/.models/qwen3.6-mtp/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf";
-      alias = "Qwen3.6-35B-A3B";
+      modelPath = "/home/lalobied/.models/inkling-2-mini/Inkling-2-Mini-IQ4_NL.gguf";
+      alias = "Inkling-2-Mini";
       port = 8001;
-      contextSize = 1048576;  # 262144 per slot × 4 parallel slots (native max)
+      contextSize = 1048576;  # 262144 per slot × 4 parallel slots
       kvCacheType = "q8_0";
-
-      # Qwen3.8-27B (dense 28B, separate MTP draft head).
-      # sudo systemctl start llama-server-qwen38-27b
-      # Download:
-      #   hf download unsloth/Qwen3.8-27B-GGUF \
-      #     --include "*Q4_K_XL.gguf" \
-      #     --local-dir ~/.models/qwen3.8-27b
-      #   hf download a4lg/Qwen3.8-27B-MTP-ONLY-GGUF \
-      #     --include "*Q4_K_M.gguf" \
-      #     --local-dir ~/.models/qwen3.8-27b
-      qwen38ModelPath = "/home/lalobied/.models/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf";
-      qwen38DraftModelPath = "/home/lalobied/.models/qwen3.8-27b/Qwen3.8-27B-MTP-ONLY-Q4_K_M.gguf";
-      qwen38Alias = "Qwen3.8-27B";
+      enableSpeculative = false;  # Inkling uses looped layers, not MTP
     };
   };
 

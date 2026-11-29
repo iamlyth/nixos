@@ -311,10 +311,7 @@ in {
 
       scriptArgs = builtins.concatStringsSep " " ([
         "-m" cfg.modelPath
-        "--spec-type" "draft-mtp"
-        "--spec-draft-n-max" (toString cfg.specDraftNMax)
         "-ngl" (toString cfg.gpuLayers)
-        "-ngld" (toString cfg.draftGpuLayers)
         "--ctx-size" "262144"
         "--port" (toString cfg.port)
         "--host" cfg.host
@@ -328,13 +325,23 @@ in {
         "--reasoning-budget" (toString cfg.reasoningBudget)
         "--reasoning-format" "auto"
         "--parallel" "1"
-      ]        ++ (optional cfg.mmap "--load-mode mmap")
-        ++ (optionals (cfg.draftModelPath != null) [
-          "-md" cfg.draftModelPath
-        ])
+      ] ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-dflash") [
+        "--spec-type" "draft-dflash"
+        "--spec-draft-model" cfg.draftModelPath
+        "--spec-draft-n-max" (toString cfg.specDraftNMax)
+        "--spec-draft-ngl" (toString cfg.draftGpuLayers)
+      ])
+        ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-mtp") [
+        "--spec-type" "draft-mtp"
+        "--spec-draft-n-max" (toString cfg.specDraftNMax)
+        "-ngld" (toString cfg.draftGpuLayers)
+      ]) ++ (optionals (cfg.draftModelPath != null && cfg.specType != "draft-dflash") [
+        "-md" cfg.draftModelPath
+      ])
+        ++ (optional cfg.mmap "--load-mode mmap")
         ++ (optionals (cfg.alias != null) [
-          "--alias" cfg.alias
-        ])
+        "--alias" cfg.alias
+      ])
         ++ cfg.extraFlags);
 
       script = ''
