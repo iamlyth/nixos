@@ -132,6 +132,12 @@ in {
       description = "Enable flash attention (-fa 1). Required for good Strix Halo performance.";
     };
 
+    warmup = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Enable warmup at startup (pre-compiles shaders, pre-allocates KV cache). Disable only for faster startup at the cost of high first-request TTFT.";
+    };
+
     mmap = mkOption {
       type = types.bool;
       default = true;
@@ -156,39 +162,13 @@ in {
       description = "Additional flags to pass to llama-server.";
     };
 
-    # ── Qwen3.8-27B (dense, separate MTP draft head) ──────────────
-    # sudo systemctl start llama-server-qwen38-27b
-    # Runs on its own port (8002) — can coexist with llama-server / -single.
-    qwen38Port = mkOption {
-      type = types.port;
-      default = 8002;
-      description = "Port for the Qwen3.8-27B llama-server instance.";
-    };
-
-    qwen38ModelPath = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "Absolute path to the Qwen3.8-27B main GGUF model file.";
-    };
-
-    qwen38DraftModelPath = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "Path to the Qwen3.8-27B MTP-only draft head GGUF.";
-    };
-
-    qwen38Alias = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "Display name for Qwen3.8-27B (shows in Open WebUI /v1/models).";
-    };
   };
 
   config = mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
 
     systemd.services.llama-server = {
-      description = "llama.cpp server — MTP speculative decoding (Vulkan/CUDA)";
+      description = "llama.cpp server (Vulkan/CUDA)";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       # Auto-start or manual start based on config.
@@ -237,7 +217,6 @@ in {
         "--ctx-size" (toString cfg.contextSize)
         "--port" (toString cfg.port)
         "--host" cfg.host
-        "--no-warmup"
         "--jinja"
         "--ubatch-size" (toString cfg.ubatchSize)
         "-fa" (if cfg.flashAttention then "1" else "0")
@@ -266,6 +245,7 @@ in {
           "--reasoning-budget" (toString cfg.reasoningBudget)
           "--reasoning-format" "auto"
         ])
+        ++ (optional (!cfg.warmup) "--no-warmup")
         ++ cfg.extraFlags);
 
       script = ''
@@ -311,14 +291,10 @@ in {
 
       scriptArgs = builtins.concatStringsSep " " ([
         "-m" cfg.modelPath
-        "--spec-type" "draft-mtp"
-        "--spec-draft-n-max" (toString cfg.specDraftNMax)
         "-ngl" (toString cfg.gpuLayers)
-        "-ngld" (toString cfg.draftGpuLayers)
         "--ctx-size" "262144"
         "--port" (toString cfg.port)
         "--host" cfg.host
-        "--no-warmup"
         "--jinja"
         "--ubatch-size" (toString cfg.ubatchSize)
         "-fa" (if cfg.flashAttention then "1" else "0")
@@ -328,75 +304,24 @@ in {
         "--reasoning-budget" (toString cfg.reasoningBudget)
         "--reasoning-format" "auto"
         "--parallel" "1"
-      ]        ++ (optional cfg.mmap "--load-mode mmap")
-        ++ (optionals (cfg.draftModelPath != null) [
-          "-md" cfg.draftModelPath
-        ])
-        ++ (optionals (cfg.alias != null) [
-          "--alias" cfg.alias
-        ])
-        ++ cfg.extraFlags);
-
-      script = ''
-        exec ${cfg.package}/bin/llama-server "$@"
-      '';
-
-      postStop = ''
-        true  # cleanup via ExecStopPost below
-      '';
-    };
-
-    # ── Qwen3.8-27B instance ──────────────────────────────────────
-    # Dense 28B with separate MTP draft head.
-    # sudo systemctl start llama-server-qwen38-27b
-    # Runs on its own port (8002) — can coexist with llama-server / -single.
-    systemd.services.llama-server-qwen38-27b = mkIf (cfg.qwen38ModelPath != null) {
-      description = "llama.cpp Vulkan — Qwen3.8-27B (dense, MTP)";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
-      wantedBy = mkForce [];
-
-      serviceConfig = {
-        Type = "simple";
-        User = cfg.user;
-        Group = "video";
-        Restart = "on-failure";
-        RestartSec = 10;
-        Environment = [
-          "GGML_VK_PREFER_HOST_MEMORY=ON"
-          "XDG_CACHE_HOME=/var/cache/llama-cpp"
-          "MESA_SHADER_CACHE_DIR=/var/cache/llama-cpp"
-        ];
-        StateDirectory = "llama-cpp";
-        CacheDirectory = "llama-cpp";
-      };
-
-      scriptArgs = builtins.concatStringsSep " " ([
-        "-m" cfg.qwen38ModelPath
+      ] ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-dflash") [
+        "--spec-type" "draft-dflash"
+        "--spec-draft-model" cfg.draftModelPath
+        "--spec-draft-n-max" (toString cfg.specDraftNMax)
+        "--spec-draft-ngl" (toString cfg.draftGpuLayers)
+      ])
+        ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-mtp") [
         "--spec-type" "draft-mtp"
         "--spec-draft-n-max" (toString cfg.specDraftNMax)
-        "-ngl" (toString cfg.gpuLayers)
         "-ngld" (toString cfg.draftGpuLayers)
-        "--ctx-size" "262144"
-        "--port" (toString cfg.qwen38Port)
-        "--host" cfg.host
-        "--no-warmup"
-        "--jinja"
-        "--ubatch-size" (toString cfg.ubatchSize)
-        "-fa" (if cfg.flashAttention then "1" else "0")
-        "-ctk" cfg.kvCacheType
-        "-ctv" cfg.kvCacheType
-        "--cache-prompt"
-        "--reasoning-budget" (toString cfg.reasoningBudget)
-        "--reasoning-format" "auto"
-        "--parallel" "1"
-      ]        ++ (optional cfg.mmap "--load-mode mmap")
-        ++ (optionals (cfg.qwen38DraftModelPath != null) [
-          "-md" cfg.qwen38DraftModelPath
-        ])
-        ++ (optionals (cfg.qwen38Alias != null) [
-          "--alias" cfg.qwen38Alias
-        ])
+      ]) ++ (optionals (cfg.draftModelPath != null && cfg.specType != "draft-dflash") [
+        "-md" cfg.draftModelPath
+      ])
+        ++ (optional cfg.mmap "--load-mode mmap")
+        ++ (optionals (cfg.alias != null) [
+        "--alias" cfg.alias
+      ])
+        ++ (optional (!cfg.warmup) "--no-warmup")
         ++ cfg.extraFlags);
 
       script = ''
@@ -406,10 +331,6 @@ in {
       postStop = ''
         true  # cleanup via ExecStopPost below
       '';
-
-      serviceConfig.ExecStopPost = [
-        "+${pkgs.bash}/bin/bash -c 'echo 3 > /proc/sys/vm/drop_caches || true'"
-      ];
     };
 
     # Run drop_caches as root for the single-slot service
@@ -424,7 +345,6 @@ in {
       KERNEL=="nvmap", GROUP="video", MODE="0660"
     '';
 
-    networking.firewall.allowedTCPPorts = [ cfg.port ]
-      ++ (optional (cfg.qwen38ModelPath != null) cfg.qwen38Port);
+    networking.firewall.allowedTCPPorts = [ cfg.port ];
   };
 }
