@@ -66,6 +66,14 @@
   };
   users.groups.media = { };
 
+  # REQUESTS — Overseerr media request manager (host network, NOT the VPN
+  # namespace: it only talks to TMDB + local services; it reaches the arrs
+  # through the nginx fronts that proxy into the namespace).
+  services.overseerr = {
+    enable = true;
+    openFirewall = true; # port 5055, for NPM proxying
+  };
+
   # SSH
   sshmodule = {
     enable = true;
