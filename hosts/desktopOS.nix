@@ -120,9 +120,10 @@
       modelPath = "/home/lalobied/.models/inkling-2-mini/Inkling-2-Mini-IQ4_NL.gguf";
       alias = "Inkling-2-Mini";
       port = 8001;
-      contextSize = 1048576;  # 262144 per slot × 4 parallel slots
+      contextSize = 131072;  # 32768 per slot × 4 parallel slots
       kvCacheType = "q8_0";
       enableSpeculative = false;  # Inkling uses looped layers, not MTP
+      ubatchSize = 2048;  # larger micro-batch for faster prefill on Strix Halo
     };
   };
 

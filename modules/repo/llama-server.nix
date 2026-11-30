@@ -132,6 +132,12 @@ in {
       description = "Enable flash attention (-fa 1). Required for good Strix Halo performance.";
     };
 
+    warmup = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Enable warmup at startup (pre-compiles shaders, pre-allocates KV cache). Disable only for faster startup at the cost of high first-request TTFT.";
+    };
+
     mmap = mkOption {
       type = types.bool;
       default = true;
@@ -211,7 +217,6 @@ in {
         "--ctx-size" (toString cfg.contextSize)
         "--port" (toString cfg.port)
         "--host" cfg.host
-        "--no-warmup"
         "--jinja"
         "--ubatch-size" (toString cfg.ubatchSize)
         "-fa" (if cfg.flashAttention then "1" else "0")
@@ -240,6 +245,7 @@ in {
           "--reasoning-budget" (toString cfg.reasoningBudget)
           "--reasoning-format" "auto"
         ])
+        ++ (optional (!cfg.warmup) "--no-warmup")
         ++ cfg.extraFlags);
 
       script = ''
@@ -289,7 +295,6 @@ in {
         "--ctx-size" "262144"
         "--port" (toString cfg.port)
         "--host" cfg.host
-        "--no-warmup"
         "--jinja"
         "--ubatch-size" (toString cfg.ubatchSize)
         "-fa" (if cfg.flashAttention then "1" else "0")
@@ -316,6 +321,7 @@ in {
         ++ (optionals (cfg.alias != null) [
         "--alias" cfg.alias
       ])
+        ++ (optional (!cfg.warmup) "--no-warmup")
         ++ cfg.extraFlags);
 
       script = ''

@@ -173,6 +173,12 @@ in {
         description = "Enable flash attention (-fa 1).";
       };
 
+      warmup = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Enable warmup at startup (pre-compiles shaders, pre-allocates KV cache).";
+      };
+
       mmap = mkOption {
         type = types.bool;
         default = true;
@@ -235,6 +241,7 @@ in {
       ubatchSize = cfg.llamaServer.ubatchSize;
       gpuLayers = cfg.llamaServer.gpuLayers;
       flashAttention = cfg.llamaServer.flashAttention;
+      warmup = cfg.llamaServer.warmup;
       mmap = cfg.llamaServer.mmap;
       reasoningBudget = cfg.llamaServer.reasoningBudget;
       user = cfg.llamaServer.user;
