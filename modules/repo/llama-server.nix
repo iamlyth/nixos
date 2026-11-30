@@ -162,7 +162,7 @@ in {
     environment.systemPackages = [ cfg.package ];
 
     systemd.services.llama-server = {
-      description = "llama.cpp server — MTP speculative decoding (Vulkan/CUDA)";
+      description = "llama.cpp server (Vulkan/CUDA)";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       # Auto-start or manual start based on config.
