@@ -193,6 +193,12 @@
           homeStateVersion = "25.11";
         };
 
+        authOS = mkSystem {
+          hostModule = ./hosts/authOS.nix;
+          homeProfile = ./home-manager/server-home.nix;
+          homeStateVersion = "25.11";
+        };
+
         # The bare Pi base. Also the source for packages.aarch64-linux.piImage,
         # so it pulls in nixos-raspberrypi's sd-image module.
         pitemplate = mkPiSystem [
