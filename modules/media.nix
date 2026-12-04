@@ -5,6 +5,7 @@ with lib; let
 in {
   imports = [
     ./repo/plex.nix
+    ./repo/qbittorrent.nix
     ./repo/radarr.nix
     ./repo/sabnzbd.nix
     ./repo/sonarr.nix
@@ -101,6 +102,13 @@ in {
       vpn.enable = cfg.vpn.enable;
     };
 
+    # QBITTORRENT
+    qbittorrentmodule = {
+      enable = true;
+      openFirewall = true;
+      vpn.enable = cfg.vpn.enable;
+    };
+
     vpnNamespaces.wg = mkIf cfg.vpn.enable {
       enable = true;
       openVPNPorts = [
@@ -114,6 +122,10 @@ in {
       }
       {
         port = 7878;
+        protocol = "both";
+      }
+      {
+        port = 8080;
         protocol = "both";
       }];
       accessibleFrom = [
@@ -132,6 +144,10 @@ in {
       {
         from = 7878;
         to = 7878;
+      }
+      {
+        from = 8080;
+        to = 8080;
       }];      
       wireguardConfigFile = "/data/.secret/vpn/wg.conf";
     };
@@ -174,10 +190,21 @@ in {
           proxyPass = "http://192.168.15.1:8989";
         };
       };
+      virtualHosts."qbittorrent" = {
+        listen = [{
+          addr = "0.0.0.0";
+          port = 8080;
+        }];
+        locations."/" = {
+          recommendedProxySettings = true;
+          proxyWebsockets = true;
+          proxyPass = "http://192.168.15.1:8080";
+        };
+      };
     };
     systemd.services.nginx.serviceConfig = {
-      Wants = [ "sabnzbd.service" "radarr.service" ];
-      After = [ "sabnzbd.service" "radarr.service" ];
+      Wants = [ "sabnzbd.service" "radarr.service" "qbittorrent.service" ];
+      After = [ "sabnzbd.service" "radarr.service" "qbittorrent.service" ];
     };
   };
 }
