@@ -197,6 +197,12 @@
     port = [55];
   };
 
+  # Tailscale
+  services.tailscale = {
+    enable = true;
+    useRoutingFeatures = "client";
+  };
+
   # gaming
   programs.steam = {
     enable = true;
@@ -250,6 +256,7 @@
     firewall = rec {
       allowedTCPPortRanges = [ { from = 1714; to = 1764; } ];
       allowedUDPPortRanges = allowedTCPPortRanges;
+      trustedInterfaces = ["tailscale0"];
     };
     hostName = "desktop"; #  Define your hostname.
     nameservers = ["10.23.10.10"];
