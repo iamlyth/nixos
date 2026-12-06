@@ -28,7 +28,7 @@ in
   networking = {
     hostName = "radius";
     interfaces.eth0.ipv4.addresses = [{
-      address = "10.23.10.22";
+      address = "10.23.10.23";
       prefixLength = 24;
     }];
     defaultGateway = {
