@@ -167,7 +167,8 @@ The same `config/nvim.nix` powers both the standalone package and the home-manag
 
 | Input | Branch |
 |-------|--------|
-| `nixpkgs`, `home-manager`, `nixvim` | `release-26.05` |
+| `nixpkgs`, `nixvim` | `nixos-26.11` |
+| `home-manager` | `release-26.11` |
 | `nixpkgs-unstable`, `home-manager-unstable` | rolling (used by `desktopOS` and `laptopOS`) |
 | `nixpkgs-ollama` | pinned commit (temporary workaround for an upstream ollama/pi-coder bug) |
 
