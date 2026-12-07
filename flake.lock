@@ -287,7 +287,7 @@
       },
       "locked": {
         "lastModified": 1796531802,
-        "narHash": "sha256-HVHwkGKioOSNKKIZdFwcAbRvMilIwkpoI0lMiXAb3R8=",
+        "narHash": "sha256-+nReW9+RcOIYXKHUa+m5IqMbUGK+EZjpd1BUzhmW5b4=",
         "owner": "nix-community",
         "repo": "home-manager",
         "rev": "5c6bfac978daf0f4a5654229381c03e61343229e",
@@ -697,7 +697,7 @@
     "nixpkgs_6": {
       "locked": {
         "lastModified": 1796288735,
-        "narHash": "sha256-AR6b0snzV9R4w7+N7jCXC1+6b82CHgjRA8hvPpHD0xc=",
+        "narHash": "sha256-T8KUB70oTLD9fjeCP0yS2gNVD4FiVTParnFUtZy42oI=",
         "owner": "nixos",
         "repo": "nixpkgs",
         "rev": "dd3cfcafd3168dacca0c76edcb40f60247041ade",
@@ -736,7 +736,7 @@
       },
       "locked": {
         "lastModified": 1796144114,
-        "narHash": "sha256-fOYT8u0L6RyXMtK2Glft6EiSqhz8tI0vV/nKusgrP74=",
+        "narHash": "sha256-HmyZv0gA+w9Du7Ki9pIEyZxY95Zk/Ps9loizCNszQ+8=",
         "owner": "nix-community",
         "repo": "nixvim",
         "rev": "ab37930d067069ce5ae18d656a5b4a6d0633e207",
