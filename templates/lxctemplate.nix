@@ -22,6 +22,8 @@
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   nix.settings.trusted-users = [ "lalobied" ];
 
+  networking.nameservers = lib.mkDefault [ "10.23.10.10" ];
+
   environment.systemPackages = with pkgs; [
     git
     vim
