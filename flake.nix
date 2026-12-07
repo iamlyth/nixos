@@ -14,7 +14,7 @@
 
   # Inputs
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixpkgs-unstable";
     nixos-wsl.url = "github:nix-community/NixOS-WSL/main";
     vpn-confinement.url = "github:Maroka-chan/VPN-Confinement";
@@ -42,7 +42,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixvim = {
-      url = "github:nix-community/nixvim/nixos-26.05";
+      url = "github:nix-community/nixvim/nixos-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixvim-unstable = {
@@ -50,7 +50,7 @@
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     home-manager-unstable = {
@@ -82,8 +82,8 @@
       mkPiSystem =
         piModules: hostModule:
         nixos-raspberrypi.lib.nixosSystem {
-          # Pin to our nixpkgs (26.05) instead of the 25.11 bundled with
-          # nixos-raspberrypi, so home-manager-26.05 stays compatible.
+          # Pin to our nixpkgs (26.11) instead of the 25.11 bundled with
+          # nixos-raspberrypi, so home-manager-26.11 stays compatible.
           nixpkgs = nixpkgs;
           specialArgs = {
             inherit inputs;
