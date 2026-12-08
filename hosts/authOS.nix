@@ -58,6 +58,14 @@ in
     enable = true;
     secretKey = secrets.secretKey;
     postgresPassword = secrets.postgresPassword;
+
+    emailHost = secrets.emailHost;
+    emailPort = 465;
+    emailUsername = secrets.emailUsername;
+    emailPassword = secrets.emailPassword;
+    emailFrom = secrets.emailFrom;
+    emailUseSSL = true;
+    emailUseTLS = false;
   };
 
   # Built from nixos-26.05 — pin the actual install version.

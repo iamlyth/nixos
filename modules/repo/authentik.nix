@@ -40,6 +40,54 @@ in
       type = types.str;
       description = "Password for the Authentik PostgreSQL user";
     };
+
+    emailHost = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "SMTP server hostname for Authentik email notifications.";
+    };
+
+    emailPort = mkOption {
+      type = types.int;
+      default = 465;
+      description = "SMTP server port.";
+    };
+
+    emailUsername = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "SMTP authentication username (full email address).";
+    };
+
+    emailPassword = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "SMTP authentication password (use an app password, not your account password).";
+    };
+
+    emailFrom = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Sender email address for Authentik notifications.";
+    };
+
+    emailUseSSL = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Use implicit TLS/SSL (typically port 465).";
+    };
+
+    emailUseTLS = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Use STARTTLS / explicit TLS (typically port 587).";
+    };
+
+    emailTimeout = mkOption {
+      type = types.int;
+      default = 10;
+      description = "SMTP connection timeout in seconds.";
+    };
   };
 
   config = mkIf cfg.enable {
@@ -60,6 +108,16 @@ in
         PG_PASS=${cfg.postgresPassword}
         AUTHENTIK_SECRET_KEY=${cfg.secretKey}
         AUTHENTIK_TAG=${cfg.version}
+        ${optionalString (cfg.emailHost != null) ''
+        AUTHENTIK_EMAIL__HOST=${cfg.emailHost}
+        AUTHENTIK_EMAIL__PORT=${toString cfg.emailPort}
+        AUTHENTIK_EMAIL__USERNAME=${cfg.emailUsername}
+        AUTHENTIK_EMAIL__PASSWORD=${cfg.emailPassword}
+        AUTHENTIK_EMAIL__USE_SSL=${boolToString cfg.emailUseSSL}
+        AUTHENTIK_EMAIL__USE_TLS=${boolToString cfg.emailUseTLS}
+        AUTHENTIK_EMAIL__FROM=${cfg.emailFrom}
+        AUTHENTIK_EMAIL__TIMEOUT=${toString cfg.emailTimeout}
+        ''}
         EOF
         chmod 600 /var/lib/authentik/.env
         cp ${composeFile} /var/lib/authentik/docker-compose.yml
