@@ -253,10 +253,10 @@ in {
       adminAddr = "admin@daloradius.example.org";
       # daloRADIUS targets older PHP and emits deprecation warnings on 8.4.
       # Never render PHP errors in the page — log them to the httpd error log.
-      phpOptions = ''
-        display_errors = Off
-        log_errors = On
-      '';
+      phpOptions = {
+        display_errors = "Off";
+        log_errors = "On";
+      };
 
       virtualHosts."daloradius-operators" = {
         hostName = "radius";
