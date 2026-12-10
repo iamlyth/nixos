@@ -80,26 +80,38 @@
   # HARDWARE CONFIG ENDS HERE
 
   nixpkgs.config.allowUnfree = true; #  allow proprietary packages
-  nixpkgs.config.problems.handlers.posthog.broken = "warn"; # open-webui dep, broken upstream
 
   # # # SHELL
   programs.zsh.enable = true;
   users.defaultUserShell = pkgs.zsh;
 
   # # # AI
-  # Ollama + Open WebUI auto-start at boot (Ollama models always available).
-  # llama-server starts manually for looped-layer inference:
-  #   sudo systemctl start llama-server              # Inkling-2-Mini (port 8001)
-  #   sudo systemctl start llama-server-single       # same, single slot, full 262k ctx (port 8001)
-  # llama-server and -single are mutually exclusive (share port 8001).
-  # No MTP speculative decoding — Inkling uses looped layers instead.
-  # Previous Qwen3.6/Qwen3.8 GGUF weights are kept on disk under ~/.models/
-  # but no longer referenced by the flake.
+  # Ollama auto-starts at boot (models always available).
+  # llama-server starts manually — two models, each with programming/assist variants:
+  #   sudo systemctl start qwen4-programming       # Qwen4-35B-A3B, 4 parallel slots (port 8001)
+  #   sudo systemctl start qwen4-assist             # Qwen4-35B-A3B, 1 slot, full ctx  (port 8001)
+  #   sudo systemctl start inkling2-programming     # Inkling-2-Mini, 5 parallel slots (port 8002)
+  #   sudo systemctl start inkling2-assist          # Inkling-2-Mini, 1 slot, full ctx  (port 8002)
+  # Starting either programming unit stops all other llama.cpp profiles first.
+  # Only qwen4-assist and inkling2-assist can run at the same time.
   #
-  # Download model:
+  # Qwen4-35B-A3B: MoE (3B active), MTP speculative decoding embedded in GGUF.
+  #   Requires llama.cpp with qwen4_moe support (PR #33626, ≥ Dec 3 2026 build).
+  #   If the model fails to load with "unknown model architecture: qwen4_moe",
+  #   bump nixpkgs-unstable: sudo nix flake update nixpkgs-unstable
+  #
+  # Download Qwen4:
+  #   hf download unsloth/Qwen4-35B-A3B-GGUF \
+  #     --include "UD-Q4_K_M/*" \
+  #     --local-dir ~/.models/qwen4-35b-a3b
+  #
+  # Download Inkling-2-Mini:
   #   hf download ggml-org/Inkling-2-Mini-GGUF \
   #     --include "Inkling-2-Mini-IQ4_NL.gguf" \
   #     --local-dir ~/.models/inkling-2-mini
+  #
+  # Open WebUI removed from desktop — a dedicated LXC will connect to these
+  # endpoints remotely (http://desktop:8001/v1 and http://desktop:8002/v1).
   ai = {
     enable = true;
     acceleration = "rocm";
@@ -108,22 +120,31 @@
     models = [ "inkling-2-mini" ];
     idleTimeout = "5min";
 
-    # FIXME: temporarily disabled — posthog broken + ctranslate2 version mismatch
-    # in nixpkgs-unstable. Re-enable once PR #578265 (posthog unbreak) merges.
-    # openaiBaseUrl points to llama-server (:8001) which serves Inkling-2-Mini.
-    openwebui.enable = false;
-    openwebui.corsOrigin = "https://ai.tatchi.org";
-    openwebui.openaiBaseUrl = "http://localhost:8001/v1";
-
     llamaServer = {
       enable = true;
-      modelPath = "/home/lalobied/.models/inkling-2-mini/Inkling-2-Mini-IQ4_NL.gguf";
-      alias = "Inkling-2-Mini";
-      port = 8001;
-      contextSize = 131072;  # 32768 per slot × 4 parallel slots
+
+      # Qwen4-35B-A3B — primary model, MTP speculative decoding (embedded).
+      # Optimized to match Qwen3.6-35B-A3B speeds on Strix Halo:
+      #   gpuLayers=99, flashAttention, q8_0 KV, warmup, mmap, MTP draft-mtp.
+      qwen4ModelPath = "/home/lalobied/.models/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf";
+      qwen4Alias = "Qwen4-35B-A3B";
+      qwen4Port = 8001;
+      qwen4ContextSize = 262144;  # 65536 per slot × 4 parallel slots
+      qwen4Parallel = 4;
+
+      # Inkling-2-Mini — looped layers, no speculative decoding.
+      # Keeps existing optimizations: 131072 ctx, 2048 ubatch.
+      inkling2ModelPath = "/home/lalobied/.models/inkling-2-mini/Inkling-2-Mini-IQ4_NL.gguf";
+      inkling2Alias = "Inkling-2-Mini";
+      inkling2Port = 8002;
+      inkling2ContextSize = 131072;  # 26214 per slot × 5 parallel slots
+      inkling2UbatchSize = 2048;  # larger micro-batch for faster prefill on Strix Halo
+      inkling2Parallel = 5;
+
+      # Shared settings (apply to all units)
       kvCacheType = "q8_0";
-      enableSpeculative = false;  # Inkling uses looped layers, not MTP
-      ubatchSize = 2048;  # larger micro-batch for faster prefill on Strix Halo
+      enableSpeculative = true;  # Qwen4 MTP (Inkling units override to false)
+      enableReasoning = true;    # Qwen4 hybrid thinking
     };
   };
 

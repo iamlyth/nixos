@@ -96,12 +96,8 @@ let
     '';
   };
 
-  # Per-instance models.json contents. Both providers are listed so pi can
-  # use whichever backend is running. The dynamic discovery script below
-  # probes all endpoints and merges live model lists.
-  #
-  # llama-server (port 8001): Inkling-2-Mini — looped MoE, no MTP
-  # ollama (port 11434): whatever models you've pulled — use for experiments
+  # Static fallback for each endpoint. Size llama.cpp contexts for the
+  # smaller programming slots so these entries also work in assist mode.
   localModelsFile = pkgs.writeText "pi-local-models.json" (
     builtins.toJSON {
       providers.llama-server = {
@@ -110,10 +106,23 @@ let
         apiKey = "llama-server";
         models = [
           {
+            id = "Qwen4-35B-A3B";
+            reasoning = true;
+            contextWindow = 65536;
+            maxTokens = 8192;
+          }
+        ];
+      };
+      providers.llama-inkling = {
+        baseUrl = "http://localhost:8002/v1";
+        api = "openai-completions";
+        apiKey = "llama-server";
+        models = [
+          {
             id = "Inkling-2-Mini";
             reasoning = true;
-            contextWindow = 262144;
-            maxTokens = 262144;
+            contextWindow = 24576; # conservative fit for the five-slot service
+            maxTokens = 8192;
           }
         ];
       };
@@ -410,8 +419,7 @@ let
     ];
 
   # ---- Instance 1: pi (primary coding agent) ----
-  # Same config as before: context-mode + pi-subagents, inkling-2-mini,
-  # persisted home "pi-coder", vim editor.
+  # Local coding agent with a separate persisted home (pi-coder).
   piMain = inputs.pi-nix.lib.mkCodingAgent {
     inherit pkgs;
     modules = [
@@ -484,21 +492,15 @@ let
 
           models = localModelsFile;
           settings = {
-            # Ollama is the default (auto-starts at boot, always available).
-            # Switch to llama-server manually in pi settings when you want
-            # looped-layer inference (after: sudo systemctl start llama-server).
-            defaultProvider = "ollama";
-            defaultModel = "inkling-2-mini";
+            defaultProvider = cfg.pi.provider;
+            defaultModel = cfg.pi.model;
           };
         };
       }
     ];
   };
 
-  # Discover live models from both backends on every launch. Probes
-  # llama-server (:8001) and Ollama (:11434), merges whatever responds.
-  # Keeps the static catalog above as a fallback. Uses Python (always
-  # available) instead of jq for the JSON merge.
+  # Refresh each local provider on launch; keep its fallback if offline.
   piMainDynamic = pkgs.writeShellScriptBin "pi" ''
         ${prepareWorkspace}
 
@@ -509,7 +511,7 @@ let
         ${pkgs.coreutils}/bin/cp ${localModelsFile} "$agent_dir/models.json"
         ${pkgs.coreutils}/bin/chmod 0600 "$agent_dir/models.json"
 
-        # Probe and merge both backends using Python
+        # Probe the endpoints declared in the fallback catalog.
         ${pkgs.python3}/bin/python3 -c '
     import json, urllib.request, sys
 
@@ -517,38 +519,17 @@ let
     with open(models_path) as f:
         catalog = json.load(f)
 
-    for provider, url, reasoning in [
-        ("llama-server", "http://localhost:8001/v1/models", True),
-        ("ollama", "http://localhost:11434/v1/models", False),
-    ]:
+    for provider in catalog["providers"].values():
         try:
+            url = provider["baseUrl"].rstrip("/") + "/models"
             req = urllib.request.Request(url, headers={"Authorization": "Bearer x"})
-            resp = urllib.request.urlopen(req, timeout=3)
-            data = json.loads(resp.read())
-            models = []
-            for m in data.get("data", []):
-                mid = m.get("id")
-                if mid:
-                    entry = {"id": mid}
-                    if reasoning:
-                        entry["reasoning"] = True
-                    models.append(entry)
-            models.sort(key=lambda x: x["id"])
-            if models:
-                catalog.setdefault("providers", {})[provider] = catalog.get("providers", {}).get(provider, {})
-                merged_models = []
-                for m in models:
-                    mid = m.get("id")
-                    if mid:
-                        entry = {"id": mid}
-                        if reasoning:
-                            entry["reasoning"] = True
-                            entry["contextWindow"] = 262144
-                            entry["maxTokens"] = 262144
-                        merged_models.append(entry)
-                merged_models.sort(key=lambda x: x["id"])
-                if merged_models:
-                    catalog["providers"][provider]["models"] = merged_models
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.load(resp)
+            known = {m["id"]: m for m in provider["models"]}
+            inventory = data["data"]
+            if isinstance(inventory, list):
+                ids = sorted({m["id"] for m in inventory if m.get("id")})
+                provider["models"] = [known.get(mid, {"id": mid}) for mid in ids]
         except Exception:
             pass  # backend not running — keep static fallback
 
@@ -683,7 +664,17 @@ in
       enable = mkOption {
         type = types.bool;
         default = true;
-        description = "Enable the primary pi instance (local ollama, inkling-2-mini).";
+        description = "Enable the primary pi instance (local models).";
+      };
+      provider = mkOption {
+        type = types.str;
+        default = "ollama";
+        description = "Default provider for primary pi.";
+      };
+      model = mkOption {
+        type = types.str;
+        default = "inkling-2-mini";
+        description = "Default model ID for primary pi.";
       };
     };
 
@@ -755,7 +746,7 @@ in
 
   config = mkIf cfg.enable {
     home.packages =
-      optional cfg.pi.enable piMainDynamic # → `pi` command  (primary, dynamic local Ollama catalog, ~/.pi/agent)
+      optional cfg.pi.enable piMainDynamic # → `pi` command  (primary, dynamic local model catalog, ~/.pi/agent)
       ++ optional cfg.pi2.enable pi2Renamed; # → `pi2` command  (secondary, per-host provider, ~/.pi/agent2)
 
     # Keep the runner's reviewed launcher usable inside the jail. Home Manager

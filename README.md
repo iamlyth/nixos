@@ -33,7 +33,7 @@ sudo nixos-rebuild switch --flake .#<hostname>
 
 | Name | Platform | Role |
 |------|----------|------|
-| `desktopOS` | Framework Desktop (AMD AI Max) | Daily-driver desktop with gaming + local AI (Ollama/Open-WebUI). |
+| `desktopOS` | Framework Desktop (AMD AI Max) | Daily-driver desktop with gaming + local AI (Ollama/llama-server). |
 | `laptopOS` | Framework 13 (13th-gen Intel) | Daily-driver laptop. LUKS + TPM2 + lanzaboote secure boot. |
 | `mediaOS` | Proxmox VM (x86_64) | Media stack: Plex, Radarr, Sonarr, SAB (VPN-confined). |
 | `tatchiOS` | NVIDIA Jetson Orin Nano (aarch64) | Local AI host. |
