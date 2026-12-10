@@ -35,7 +35,12 @@
   };
   pimodule = {
     enable = true;
-    pi.enable = true; # local ollama (inkling-2-mini)
+    pi = {
+      enable = true;
+      # Start qwen4-programming or qwen4-assist before launching pi.
+      provider = "llama-server";
+      model = "Qwen4-35B-A3B";
+    };
     firecrawl.enable = true; # /etc/nixos/.secrets/firecrawl-api-key
     pi2 = {
       enable = true;

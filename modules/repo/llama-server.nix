@@ -1,9 +1,26 @@
 # llama.cpp server with Vulkan (Strix Halo) or CUDA (Jetson) backend.
 # Supports MTP speculative decoding (optional) and hybrid-thinking reasoning.
-# Auto-start configurable; default is manual start: sudo systemctl start llama-server
+#
+# Multi-model topology (desktop):
+#   sudo systemctl start qwen4-programming       # Qwen4-35B-A3B, 4 parallel slots (port 8001)
+#   sudo systemctl start qwen4-assist             # Qwen4-35B-A3B, 1 slot, full ctx  (port 8001)
+#   sudo systemctl start inkling2-programming     # Inkling-2-Mini, 5 parallel slots (port 8002)
+#   sudo systemctl start inkling2-assist          # Inkling-2-Mini, 1 slot, full ctx (port 8002)
+# Either programming unit runs alone. Only the two assist units can coexist.
+#
+# Single-model topology (tatchiOS: nemotron-e4b-ha):
+#   sudo systemctl start llama-server             # main unit, multi-slot
+#   sudo systemctl start llama-server-single      # single slot, full context (conflicts with main)
+# Enabled when modelPath is set; the 4 variant units are enabled when their
+# per-model paths are set. Both topologies can coexist if ports differ.
 { pkgs, lib, config, ... }:
-with lib; let
+with lib;
+let
   cfg = config.llamaservermodule;
+  # Conflicts work in both directions. Give each conflicting pair just one
+  # ordering edge so the outgoing model finishes stopping before the next loads.
+  assistUnits = [ "qwen4-assist.service" "inkling2-assist.service" ];
+  qwen4ProgrammingConflicts = assistUnits ++ [ "inkling2-programming.service" ];
   llamaPackage = if cfg.acceleration == "cuda" then
     (pkgs.llama-cpp.override { cudaSupport = true; })
   else
@@ -15,6 +32,95 @@ with lib; let
       KERNEL=="nvhost-sched-gpu", GROUP="video", MODE="0660"
     '';
   };
+
+  # Build llama-server scriptArgs from a parameter set.
+  # Used by all units to avoid duplicating the 30-line flag list.
+  mkServerArgs = { modelPath, port, contextSize, parallel, ubatchSize,
+                   enableSpeculative ? false, specType ? "draft-mtp",
+                   draftModelPath ? null, specDraftNMax ? 3,
+                   gpuLayers ? cfg.gpuLayers, draftGpuLayers ? cfg.draftGpuLayers,
+                   flashAttention ? cfg.flashAttention,
+                   kvCacheType ? cfg.kvCacheType, host ? cfg.host,
+                   mmap ? cfg.mmap, warmup ? cfg.warmup,
+                   enableReasoning ? cfg.enableReasoning,
+                   reasoningBudget ? cfg.reasoningBudget,
+                   alias ? null, extraFlags ? cfg.extraFlags
+                 }:
+    builtins.concatStringsSep " " ([
+      "-m" modelPath
+      "-ngl" (toString gpuLayers)
+      "--ctx-size" (toString contextSize)
+      "--port" (toString port)
+      "--host" host
+      "--jinja"
+      "--ubatch-size" (toString ubatchSize)
+      "-fa" (if flashAttention then "1" else "0")
+      "-ctk" kvCacheType
+      "-ctv" kvCacheType
+      "--cache-prompt"
+      "--parallel" (toString parallel)
+    ] ++ (optionals (enableSpeculative && specType == "draft-dflash") [
+      "--spec-type" "draft-dflash"
+      "--spec-draft-model" draftModelPath
+      "--spec-draft-n-max" (toString specDraftNMax)
+      "--spec-draft-ngl" (toString draftGpuLayers)
+    ]) ++ (optionals (enableSpeculative && specType == "draft-mtp") [
+      "--spec-type" "draft-mtp"
+      "--spec-draft-n-max" (toString specDraftNMax)
+      "-ngld" (toString draftGpuLayers)
+    ]) ++ (optionals (draftModelPath != null && specType != "draft-dflash") [
+      "-md" draftModelPath
+    ]) ++ (optional mmap "--load-mode mmap")
+      ++ (optionals (alias != null) ["--alias" alias])
+      ++ (optionals enableReasoning [
+        "--reasoning-budget" (toString reasoningBudget)
+        "--reasoning-format" "auto"
+      ]) ++ (optional (!warmup) "--no-warmup")
+      ++ extraFlags);
+
+  # Common serviceConfig for all llama-server units.
+  # ExecStopPost drop_caches is included here (per-unit — NOT inherited).
+  mkServiceConfig = mkMerge [
+    {
+      Type = "simple";
+      User = cfg.user;
+      Group = "video";
+      Restart = "on-failure";
+      RestartSec = 10;
+      StateDirectory = "llama-cpp";
+      CacheDirectory = "llama-cpp";
+      # Free page cache when the model unloads so mmap'd weights
+      # don't linger in RAM after stopping the service.
+      ExecStopPost = [
+        "+${pkgs.bash}/bin/bash -c 'echo 3 > /proc/sys/vm/drop_caches || true'"
+      ];
+    }
+    (mkIf (cfg.acceleration == "vulkan") {
+      # Shader cache fix (nixpkgs#441531)
+      Environment = [
+        "GGML_VK_PREFER_HOST_MEMORY=ON"
+        "XDG_CACHE_HOME=/var/cache/llama-cpp"
+        "MESA_SHADER_CACHE_DIR=/var/cache/llama-cpp"
+      ];
+    })
+    (mkIf (cfg.acceleration == "cuda") {
+      # Jetson CUDA: need device access and CUDA runtime libraries
+      DevicePolicy = mkForce "auto";
+      DeviceAllow = mkForce [];
+      PrivateDevices = mkForce false;
+      SupplementaryGroups = [ "video" ];
+      PrivateUsers = mkForce false;
+      ProtectProc = mkForce "default";
+      Environment = [
+        "LD_LIBRARY_PATH=${cfg.package}/lib:/run/opengl-driver/lib"
+      ];
+    })
+  ];
+
+  # Common script for all units.
+  serverScript = ''
+    exec ${cfg.package}/bin/llama-server "$@"
+  '';
 in {
   options.llamaservermodule = {
     enable = mkEnableOption "llama.cpp server (Vulkan or CUDA backend)";
@@ -55,9 +161,13 @@ in {
       description = "Auto-start llama-server at boot.";
     };
 
+    # --- Single-model options (tatchiOS: nemotron-e4b-ha) ---
+    # When modelPath is set, renders llama-server + llama-server-single units.
+
     modelPath = mkOption {
-      type = types.str;
-      description = "Absolute path to the main GGUF model file.";
+      type = types.nullOr types.str;
+      default = null;
+      description = "Absolute path to the main GGUF model file. Null disables the single-model units.";
     };
 
     draftModelPath = mkOption {
@@ -69,7 +179,7 @@ in {
     alias = mkOption {
       type = types.nullOr types.str;
       default = null;
-      description = "Display name for the model (shows in Open WebUI /v1/models).";
+      description = "Display name for the model (shows in /v1/models).";
     };
 
     port = mkOption {
@@ -111,7 +221,7 @@ in {
     draftGpuLayers = mkOption {
       type = types.int;
       default = 99;
-      description = "Number of draft model layers to offload (-ngld).";
+      description = "Number of draft model layers to offload to GPU (-ngld).";
     };
 
     kvCacheType = mkOption {
@@ -153,7 +263,7 @@ in {
     parallel = mkOption {
       type = types.int;
       default = 4;
-      description = "Number of concurrent request slots. Allows pi, Hermes, and Open WebUI to share the model.";
+      description = "Number of concurrent request slots. Allows pi, Hermes, and other clients to share the model.";
     };
 
     extraFlags = mkOption {
@@ -162,181 +272,258 @@ in {
       description = "Additional flags to pass to llama-server.";
     };
 
+    # --- Qwen4-35B-A3B model options (desktop: programming + assist) ---
+
+    qwen4ModelPath = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Path to the Qwen4-35B-A3B GGUF (first shard if split). Null disables Qwen4 units.";
+    };
+
+    qwen4DraftModelPath = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Path to a separate Qwen4 MTP draft GGUF. Null uses the embedded MTP layer.";
+    };
+
+    qwen4Alias = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Display name for Qwen4 in /v1/models.";
+    };
+
+    qwen4Port = mkOption {
+      type = types.port;
+      default = 8001;
+      description = "Port for Qwen4 llama-server instances.";
+    };
+
+    qwen4ContextSize = mkOption {
+      type = types.int;
+      default = 262144;
+      description = "Total context for Qwen4. Divided across parallel slots.";
+    };
+
+    qwen4UbatchSize = mkOption {
+      type = types.int;
+      default = 1024;
+      description = "Micro-batch size for Qwen4 prompt processing.";
+    };
+
+    qwen4Parallel = mkOption {
+      type = types.int;
+      default = 4;
+      description = "Parallel slots for qwen4-programming. qwen4-assist always uses 1.";
+    };
+
+    qwen4EnableSpeculative = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Enable MTP speculative decoding for Qwen4 (embedded in the GGUF).";
+    };
+
+    qwen4SpecDraftNMax = mkOption {
+      type = types.int;
+      default = 3;
+      description = "Max draft tokens for Qwen4 MTP.";
+    };
+
+    # --- Inkling-2-Mini model options (desktop: programming + assist) ---
+
+    inkling2ModelPath = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Path to the Inkling-2-Mini GGUF. Null disables Inkling2 units.";
+    };
+
+    inkling2Alias = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Display name for Inkling-2-Mini in /v1/models.";
+    };
+
+    inkling2Port = mkOption {
+      type = types.port;
+      default = 8002;
+      description = "Port for Inkling-2-Mini llama-server instances.";
+    };
+
+    inkling2ContextSize = mkOption {
+      type = types.int;
+      default = 131072;
+      description = "Total context for Inkling-2-Mini. Divided across parallel slots.";
+    };
+
+    inkling2UbatchSize = mkOption {
+      type = types.int;
+      default = 2048;
+      description = "Micro-batch size for Inkling-2-Mini prompt processing.";
+    };
+
+    inkling2Parallel = mkOption {
+      type = types.int;
+      default = 5;
+      description = "Parallel slots for inkling2-programming. inkling2-assist always uses 1.";
+    };
   };
 
   config = mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
 
-    systemd.services.llama-server = {
+    # === Single-model units (tatchiOS: nemotron-e4b-ha) ===
+    # Gated on modelPath != null. Mutually exclusive on port cfg.port.
+
+    systemd.services.llama-server = mkIf (cfg.modelPath != null) {
       description = "llama.cpp server (Vulkan/CUDA)";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
-      # Auto-start or manual start based on config.
       wantedBy = if cfg.autoStart then [ "multi-user.target" ] else (mkForce [ ]);
 
-      serviceConfig = mkMerge [
-        {
-          Type = "simple";
-          User = cfg.user;
-          Group = "video";
-          Restart = "on-failure";
-          RestartSec = 10;
-          StateDirectory = "llama-cpp";
-          CacheDirectory = "llama-cpp";
-          # Free page cache when the model unloads so mmap'd weights
-          # don't linger in RAM after stopping the service.
-          ExecStopPost = [
-            "+${pkgs.bash}/bin/bash -c 'echo 3 > /proc/sys/vm/drop_caches || true'"
-          ];
-        }
-        (mkIf (cfg.acceleration == "vulkan") {
-          # Shader cache fix (nixpkgs#441531)
-          Environment = [
-            "GGML_VK_PREFER_HOST_MEMORY=ON"
-            "XDG_CACHE_HOME=/var/cache/llama-cpp"
-            "MESA_SHADER_CACHE_DIR=/var/cache/llama-cpp"
-          ];
-        })
-        (mkIf (cfg.acceleration == "cuda") {
-          # Jetson CUDA: need device access and CUDA runtime libraries
-          DevicePolicy = mkForce "auto";
-          DeviceAllow = mkForce [];
-          PrivateDevices = mkForce false;
-          SupplementaryGroups = [ "video" ];
-          PrivateUsers = mkForce false;
-          ProtectProc = mkForce "default";
-          Environment = [
-            "LD_LIBRARY_PATH=${cfg.package}/lib:/run/opengl-driver/lib"
-          ];
-        })
-      ];
+      serviceConfig = mkServiceConfig;
 
-      scriptArgs = builtins.concatStringsSep " " ([
-        "-m" cfg.modelPath
-        "-ngl" (toString cfg.gpuLayers)
-        "--ctx-size" (toString cfg.contextSize)
-        "--port" (toString cfg.port)
-        "--host" cfg.host
-        "--jinja"
-        "--ubatch-size" (toString cfg.ubatchSize)
-        "-fa" (if cfg.flashAttention then "1" else "0")
-        "-ctk" cfg.kvCacheType
-        "-ctv" cfg.kvCacheType
-        "--cache-prompt"
-        "--parallel" (toString cfg.parallel)
-      ] ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-dflash") [
-        "--spec-type" "draft-dflash"
-        "--spec-draft-model" cfg.draftModelPath
-        "--spec-draft-n-max" (toString cfg.specDraftNMax)
-        "--spec-draft-ngl" (toString cfg.draftGpuLayers)
-      ])
-        ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-mtp") [
-          "--spec-type" "draft-mtp"
-          "--spec-draft-n-max" (toString cfg.specDraftNMax)
-          "-ngld" (toString cfg.draftGpuLayers)
-        ]) ++ (optionals (cfg.draftModelPath != null && cfg.specType != "draft-dflash") [
-        "-md" cfg.draftModelPath
-      ])
-        ++ (optional cfg.mmap "--load-mode mmap")
-        ++ (optionals (cfg.alias != null) [
-          "--alias" cfg.alias
-        ])
-        ++ (optionals cfg.enableReasoning [
-          "--reasoning-budget" (toString cfg.reasoningBudget)
-          "--reasoning-format" "auto"
-        ])
-        ++ (optional (!cfg.warmup) "--no-warmup")
-        ++ cfg.extraFlags);
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.modelPath;
+        port = cfg.port;
+        contextSize = cfg.contextSize;
+        parallel = cfg.parallel;
+        ubatchSize = cfg.ubatchSize;
+        enableSpeculative = cfg.enableSpeculative;
+        specType = cfg.specType;
+        draftModelPath = cfg.draftModelPath;
+        specDraftNMax = cfg.specDraftNMax;
+        alias = cfg.alias;
+      };
 
-      script = ''
-        exec ${cfg.package}/bin/llama-server "$@"
-      '';
-
-      # Free page cache when the model unloads so the 23GB of mmap'd
-      # weights doesn't linger in RAM after stopping the service.
-      # The '+' prefix on ExecStopPost tells systemd to run it as root
-      # (overrides the User= setting), which is needed for /proc/sys/vm.
-      postStop = ''
-        true  # cleanup via ExecStopPost below
-      '';
+      script = serverScript;
     };
 
-    # Single-slot instance: full 262k context, no concurrency.
-    # Use when you need maximum context for one long conversation.
-    # sudo systemctl start llama-server-single
-    # Shares port 8001 with llama-server — mutually exclusive.
-    systemd.services.llama-server-single = {
-      description = "llama.cpp Vulkan — single slot, full 262k context";
+    systemd.services.llama-server-single = mkIf (cfg.modelPath != null) {
+      description = "llama.cpp — single slot, full context";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       wantedBy = mkForce [];
-      # Prevent concurrent instances — they share port 8001.
       conflicts = [ "llama-server.service" ];
       partOf = [ "llama-server.service" ];
 
-      serviceConfig = {
-        Type = "simple";
-        User = cfg.user;
-        Group = "video";
-        Restart = "on-failure";
-        RestartSec = 10;
-        Environment = [
-          "GGML_VK_PREFER_HOST_MEMORY=ON"
-          "XDG_CACHE_HOME=/var/cache/llama-cpp"
-          "MESA_SHADER_CACHE_DIR=/var/cache/llama-cpp"
-        ];
-        StateDirectory = "llama-cpp";
-        CacheDirectory = "llama-cpp";
+      serviceConfig = mkServiceConfig;
+
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.modelPath;
+        port = cfg.port;
+        contextSize = cfg.contextSize;
+        parallel = 1;
+        ubatchSize = cfg.ubatchSize;
+        enableSpeculative = cfg.enableSpeculative;
+        specType = cfg.specType;
+        draftModelPath = cfg.draftModelPath;
+        specDraftNMax = cfg.specDraftNMax;
+        alias = cfg.alias;
       };
 
-      scriptArgs = builtins.concatStringsSep " " ([
-        "-m" cfg.modelPath
-        "-ngl" (toString cfg.gpuLayers)
-        "--ctx-size" "262144"
-        "--port" (toString cfg.port)
-        "--host" cfg.host
-        "--jinja"
-        "--ubatch-size" (toString cfg.ubatchSize)
-        "-fa" (if cfg.flashAttention then "1" else "0")
-        "-ctk" cfg.kvCacheType
-        "-ctv" cfg.kvCacheType
-        "--cache-prompt"
-        "--reasoning-budget" (toString cfg.reasoningBudget)
-        "--reasoning-format" "auto"
-        "--parallel" "1"
-      ] ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-dflash") [
-        "--spec-type" "draft-dflash"
-        "--spec-draft-model" cfg.draftModelPath
-        "--spec-draft-n-max" (toString cfg.specDraftNMax)
-        "--spec-draft-ngl" (toString cfg.draftGpuLayers)
-      ])
-        ++ (optionals (cfg.enableSpeculative && cfg.specType == "draft-mtp") [
-        "--spec-type" "draft-mtp"
-        "--spec-draft-n-max" (toString cfg.specDraftNMax)
-        "-ngld" (toString cfg.draftGpuLayers)
-      ]) ++ (optionals (cfg.draftModelPath != null && cfg.specType != "draft-dflash") [
-        "-md" cfg.draftModelPath
-      ])
-        ++ (optional cfg.mmap "--load-mode mmap")
-        ++ (optionals (cfg.alias != null) [
-        "--alias" cfg.alias
-      ])
-        ++ (optional (!cfg.warmup) "--no-warmup")
-        ++ cfg.extraFlags);
-
-      script = ''
-        exec ${cfg.package}/bin/llama-server "$@"
-      '';
-
-      postStop = ''
-        true  # cleanup via ExecStopPost below
-      '';
+      script = serverScript;
     };
 
-    # Run drop_caches as root for the single-slot service
-    systemd.services.llama-server-single.serviceConfig.ExecStopPost = [
-      "+${pkgs.bash}/bin/bash -c 'echo 3 > /proc/sys/vm/drop_caches || true'"
-    ];
+    # === Qwen4-35B-A3B units (desktop) ===
+    # Gated on qwen4ModelPath != null. Programming/assist share port, mutually exclusive.
+    # MTP speculative decoding is embedded in the unsloth GGUF (no -md needed).
+
+    systemd.services.qwen4-programming = mkIf (cfg.qwen4ModelPath != null) {
+      description = "llama.cpp — Qwen4-35B-A3B (programming, ${toString cfg.qwen4Parallel} slots)";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = mkForce [];
+      conflicts = qwen4ProgrammingConflicts;
+      before = qwen4ProgrammingConflicts;
+
+      serviceConfig = mkServiceConfig;
+
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.qwen4ModelPath;
+        port = cfg.qwen4Port;
+        contextSize = cfg.qwen4ContextSize;
+        parallel = cfg.qwen4Parallel;
+        ubatchSize = cfg.qwen4UbatchSize;
+        enableSpeculative = cfg.qwen4EnableSpeculative;
+        specType = "draft-mtp";
+        draftModelPath = cfg.qwen4DraftModelPath;
+        specDraftNMax = cfg.qwen4SpecDraftNMax;
+        alias = cfg.qwen4Alias;
+      };
+
+      script = serverScript;
+    };
+
+    systemd.services.qwen4-assist = mkIf (cfg.qwen4ModelPath != null) {
+      description = "llama.cpp — Qwen4-35B-A3B (assist, 1 slot, full context)";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = mkForce [];
+
+      serviceConfig = mkServiceConfig;
+
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.qwen4ModelPath;
+        port = cfg.qwen4Port;
+        contextSize = cfg.qwen4ContextSize;
+        parallel = 1;
+        ubatchSize = cfg.qwen4UbatchSize;
+        enableSpeculative = cfg.qwen4EnableSpeculative;
+        specType = "draft-mtp";
+        draftModelPath = cfg.qwen4DraftModelPath;
+        specDraftNMax = cfg.qwen4SpecDraftNMax;
+        alias = cfg.qwen4Alias;
+      };
+
+      script = serverScript;
+    };
+
+    # === Inkling-2-Mini units (desktop) ===
+    # Gated on inkling2ModelPath != null. Programming/assist share port, mutually exclusive.
+    # No speculative decoding — Inkling uses looped layers, not MTP.
+
+    systemd.services.inkling2-programming = mkIf (cfg.inkling2ModelPath != null) {
+      description = "llama.cpp — Inkling-2-Mini (programming, ${toString cfg.inkling2Parallel} slots)";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = mkForce [];
+      conflicts = assistUnits;
+      before = assistUnits;
+
+      serviceConfig = mkServiceConfig;
+
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.inkling2ModelPath;
+        port = cfg.inkling2Port;
+        contextSize = cfg.inkling2ContextSize;
+        parallel = cfg.inkling2Parallel;
+        ubatchSize = cfg.inkling2UbatchSize;
+        enableSpeculative = false;
+        alias = cfg.inkling2Alias;
+      };
+
+      script = serverScript;
+    };
+
+    systemd.services.inkling2-assist = mkIf (cfg.inkling2ModelPath != null) {
+      description = "llama.cpp — Inkling-2-Mini (assist, 1 slot, full context)";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = mkForce [];
+
+      serviceConfig = mkServiceConfig;
+
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.inkling2ModelPath;
+        port = cfg.inkling2Port;
+        contextSize = cfg.inkling2ContextSize;
+        parallel = 1;
+        ubatchSize = cfg.inkling2UbatchSize;
+        enableSpeculative = false;
+        alias = cfg.inkling2Alias;
+      };
+
+      script = serverScript;
+    };
 
     # Jetson CUDA udev rules for GPU access
     services.udev.packages = mkIf (cfg.acceleration == "cuda") [ jetsonFixRules ];
@@ -345,6 +532,10 @@ in {
       KERNEL=="nvmap", GROUP="video", MODE="0660"
     '';
 
-    networking.firewall.allowedTCPPorts = [ cfg.port ];
+    # Firewall — each port opened only when its model is configured.
+    networking.firewall.allowedTCPPorts =
+      (optional (cfg.modelPath != null) cfg.port)
+      ++ (optional (cfg.qwen4ModelPath != null) cfg.qwen4Port)
+      ++ (optional (cfg.inkling2ModelPath != null) cfg.inkling2Port);
   };
 }

@@ -1,7 +1,11 @@
 # AI services module. Coordinates Ollama, Open WebUI, and llama-server.
 #
-# Desktop: Ollama + Open WebUI auto-start at boot. llama-server starts
-#   manually for MTP 81 t/s inference. Open WebUI connects to both.
+# Desktop: Ollama auto-starts at boot. llama-server starts manually:
+#   sudo systemctl start qwen4-programming       # Qwen4-35B-A3B, 4 slots (port 8001)
+#   sudo systemctl start qwen4-assist             # Qwen4-35B-A3B, 1 slot  (port 8001)
+#   sudo systemctl start inkling2-programming     # Inkling-2-Mini, 5 slots (port 8002)
+#   sudo systemctl start inkling2-assist          # Inkling-2-Mini, 1 slot  (port 8002)
+# Open WebUI is disabled on desktop (dedicated LXC connects remotely).
 # Tatchi: llama-server (CUDA) auto-starts at boot with the fine-tuned HA
 #   model. Ollama disabled to maximize memory headroom on 8GB Jetson.
 { lib, config, ... }:
@@ -79,8 +83,9 @@ in {
       enable = mkEnableOption "llama.cpp server (Vulkan or CUDA backend)";
 
       modelPath = mkOption {
-        type = types.str;
-        description = "Absolute path to the MTP GGUF model file.";
+        type = types.nullOr types.str;
+        default = null;
+        description = "Absolute path to the main GGUF model file (single-model units). Null disables them.";
       };
 
       draftModelPath = mkOption {
@@ -92,13 +97,13 @@ in {
       alias = mkOption {
         type = types.nullOr types.str;
         default = null;
-        description = "Display name in Open WebUI.";
+        description = "Display name for the model.";
       };
 
       port = mkOption {
         type = types.port;
         default = 8001;
-        description = "Port for llama-server.";
+        description = "Port for llama-server (single-model units).";
       };
 
       contextSize = mkOption {
@@ -203,6 +208,99 @@ in {
         description = "Additional flags to pass to llama-server.";
       };
 
+      # --- Qwen4-35B-A3B per-model options ---
+
+      qwen4ModelPath = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Path to the Qwen4-35B-A3B GGUF. Null disables Qwen4 units.";
+      };
+
+      qwen4DraftModelPath = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Path to a separate Qwen4 MTP draft GGUF. Null uses the embedded MTP layer.";
+      };
+
+      qwen4Alias = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Display name for Qwen4.";
+      };
+
+      qwen4Port = mkOption {
+        type = types.port;
+        default = 8001;
+        description = "Port for Qwen4 llama-server instances.";
+      };
+
+      qwen4ContextSize = mkOption {
+        type = types.int;
+        default = 262144;
+        description = "Total context for Qwen4. Divided across parallel slots.";
+      };
+
+      qwen4UbatchSize = mkOption {
+        type = types.int;
+        default = 1024;
+        description = "Micro-batch size for Qwen4 prompt processing.";
+      };
+
+      qwen4Parallel = mkOption {
+        type = types.int;
+        default = 4;
+        description = "Parallel slots for qwen4-programming.";
+      };
+
+      qwen4EnableSpeculative = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Enable MTP speculative decoding for Qwen4.";
+      };
+
+      qwen4SpecDraftNMax = mkOption {
+        type = types.int;
+        default = 3;
+        description = "Max draft tokens for Qwen4 MTP.";
+      };
+
+      # --- Inkling-2-Mini per-model options ---
+
+      inkling2ModelPath = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Path to the Inkling-2-Mini GGUF. Null disables Inkling2 units.";
+      };
+
+      inkling2Alias = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Display name for Inkling-2-Mini.";
+      };
+
+      inkling2Port = mkOption {
+        type = types.port;
+        default = 8002;
+        description = "Port for Inkling-2-Mini llama-server instances.";
+      };
+
+      inkling2ContextSize = mkOption {
+        type = types.int;
+        default = 131072;
+        description = "Total context for Inkling-2-Mini. Divided across parallel slots.";
+      };
+
+      inkling2UbatchSize = mkOption {
+        type = types.int;
+        default = 2048;
+        description = "Micro-batch size for Inkling-2-Mini prompt processing.";
+      };
+
+      inkling2Parallel = mkOption {
+        type = types.int;
+        default = 5;
+        description = "Parallel slots for inkling2-programming.";
+      };
     };
   };
 
@@ -246,6 +344,25 @@ in {
       reasoningBudget = cfg.llamaServer.reasoningBudget;
       user = cfg.llamaServer.user;
       extraFlags = cfg.llamaServer.extraFlags;
+
+      # Qwen4 per-model passthrough
+      qwen4ModelPath = cfg.llamaServer.qwen4ModelPath;
+      qwen4DraftModelPath = cfg.llamaServer.qwen4DraftModelPath;
+      qwen4Alias = cfg.llamaServer.qwen4Alias;
+      qwen4Port = cfg.llamaServer.qwen4Port;
+      qwen4ContextSize = cfg.llamaServer.qwen4ContextSize;
+      qwen4UbatchSize = cfg.llamaServer.qwen4UbatchSize;
+      qwen4Parallel = cfg.llamaServer.qwen4Parallel;
+      qwen4EnableSpeculative = cfg.llamaServer.qwen4EnableSpeculative;
+      qwen4SpecDraftNMax = cfg.llamaServer.qwen4SpecDraftNMax;
+
+      # Inkling2 per-model passthrough
+      inkling2ModelPath = cfg.llamaServer.inkling2ModelPath;
+      inkling2Alias = cfg.llamaServer.inkling2Alias;
+      inkling2Port = cfg.llamaServer.inkling2Port;
+      inkling2ContextSize = cfg.llamaServer.inkling2ContextSize;
+      inkling2UbatchSize = cfg.llamaServer.inkling2UbatchSize;
+      inkling2Parallel = cfg.llamaServer.inkling2Parallel;
     };
   };
 }
