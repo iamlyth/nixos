@@ -16,3 +16,4 @@ result-*
 secrets/radiussecrets.nix
 secrets/monitoringsecrets.nix
 secrets/authentiksecrets.nix
+secrets/openwebuisecrets.nix

@@ -187,6 +187,12 @@
           homeStateVersion = "25.11";
         };
 
+        aiLXC = mkSystem {
+          hostModule = ./hosts/aiLXC.nix;
+          homeProfile = ./home-manager/server-home.nix;
+          homeStateVersion = "26.11";
+        };
+
         streamLXC = mkSystem {
           hostModule = ./hosts/streamLXC.nix;
           homeProfile = ./home-manager/server-home.nix;
@@ -226,6 +232,11 @@
           lxctemplate = nixos-generators.nixosGenerate {
             inherit system;
             modules = [
+              inputs.home-manager.nixosModules.home-manager
+              {
+                home-manager.useGlobalPkgs = true;
+                home-manager.useUserPackages = true;
+              }
               ./templates/lxctemplate.nix
             ];
             format = "proxmox-lxc";
