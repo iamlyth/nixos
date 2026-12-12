@@ -6,12 +6,17 @@
 #   sudo systemctl start qwen4-assist             # Qwen4-35B-A3B, 1 slot, full ctx  (port 8001)
 #   sudo systemctl start inkling2-programming     # Inkling-2-Mini, 5 parallel slots (port 8002)
 #   sudo systemctl start inkling2-assist          # Inkling-2-Mini, 1 slot, full ctx (port 8002)
-# Either programming unit runs alone. Only the two assist units can coexist.
+#   sudo systemctl start qwen4-min                # Qwen4-35B-A3B, 1 slot, minContextSize (port 8001)
+#   sudo systemctl start inkling2-min             # Inkling-2-Mini, 1 slot, minContextSize (port 8002)
+# The four full-window units are mutually exclusive (one at a time: a 1M
+# context uses most of RAM). The two *-min units have no conflicts and can run
+# together. Each port is shared by one model's three units, so stop the other
+# units on that port before starting one.
 #
 # Single-model topology (tatchiOS: nemotron-e4b-ha):
 #   sudo systemctl start llama-server             # main unit, multi-slot
 #   sudo systemctl start llama-server-single      # single slot, full context (conflicts with main)
-# Enabled when modelPath is set; the 4 variant units are enabled when their
+# Enabled when modelPath is set; the 6 variant units are enabled when their
 # per-model paths are set. Both topologies can coexist if ports differ.
 { pkgs, lib, config, ... }:
 with lib;
@@ -19,8 +24,13 @@ let
   cfg = config.llamaservermodule;
   # Conflicts work in both directions. Give each conflicting pair just one
   # ordering edge so the outgoing model finishes stopping before the next loads.
-  assistUnits = [ "qwen4-assist.service" "inkling2-assist.service" ];
-  qwen4ProgrammingConflicts = assistUnits ++ [ "inkling2-programming.service" ];
+  # The four full-window units never run together. Each pair is listed once,
+  # declared by the unit that comes first in this block.
+  qwen4ProgrammingConflicts = [
+    "qwen4-assist.service" "inkling2-programming.service" "inkling2-assist.service"
+  ];
+  qwen4AssistConflicts = [ "inkling2-programming.service" "inkling2-assist.service" ];
+  inkling2ProgrammingConflicts = [ "inkling2-assist.service" ];
   llamaPackage = if cfg.acceleration == "cuda" then
     (pkgs.llama-cpp.override { cudaSupport = true; })
   else
@@ -230,6 +240,18 @@ in {
       description = "KV cache type for both key and value (-ctk/-ctv).";
     };
 
+    minKvCacheType = mkOption {
+      type = types.str;
+      default = "q8_0";
+      description = "KV cache type for both key and value (-ctk/-ctv) on the *-min units.";
+    };
+
+    minContextSize = mkOption {
+      type = types.int;
+      default = 131072;
+      description = "Total context for qwen4-min and inkling2-min (1 slot each).";
+    };
+
     ubatchSize = mkOption {
       type = types.int;
       default = 1024;
@@ -424,7 +446,8 @@ in {
     };
 
     # === Qwen4-35B-A3B units (desktop) ===
-    # Gated on qwen4ModelPath != null. Programming/assist share port, mutually exclusive.
+    # Gated on qwen4ModelPath != null. Programming/assist/min share port qwen4Port;
+    # programming and assist are exclusive with every full-window unit, min is not.
     # MTP speculative decoding is embedded in the unsloth GGUF (no -md needed).
 
     systemd.services.qwen4-programming = mkIf (cfg.qwen4ModelPath != null) {
@@ -458,6 +481,8 @@ in {
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       wantedBy = mkForce [];
+      conflicts = qwen4AssistConflicts;
+      before = qwen4AssistConflicts;
 
       serviceConfig = mkServiceConfig;
 
@@ -478,7 +503,8 @@ in {
     };
 
     # === Inkling-2-Mini units (desktop) ===
-    # Gated on inkling2ModelPath != null. Programming/assist share port, mutually exclusive.
+    # Gated on inkling2ModelPath != null. Programming/assist/min share port inkling2Port;
+    # programming and assist are exclusive with every full-window unit, min is not.
     # No speculative decoding — Inkling uses looped layers, not MTP.
 
     systemd.services.inkling2-programming = mkIf (cfg.inkling2ModelPath != null) {
@@ -486,8 +512,8 @@ in {
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       wantedBy = mkForce [];
-      conflicts = assistUnits;
-      before = assistUnits;
+      conflicts = inkling2ProgrammingConflicts;
+      before = inkling2ProgrammingConflicts;
 
       serviceConfig = mkServiceConfig;
 
@@ -519,6 +545,58 @@ in {
         parallel = 1;
         ubatchSize = cfg.inkling2UbatchSize;
         enableSpeculative = false;
+        alias = cfg.inkling2Alias;
+      };
+
+      script = serverScript;
+    };
+
+    # === Low-memory units (desktop) ===
+    # Same models and ports at minContextSize with 1 slot. No conflicts: the two
+    # can run together. Each shares its port with that model's full-window units,
+    # so stop those first or this unit fails to bind and auto-restarts.
+
+    systemd.services.qwen4-min = mkIf (cfg.qwen4ModelPath != null) {
+      description = "llama.cpp — Qwen4-35B-A3B (min, 1 slot, ${toString cfg.minContextSize} ctx)";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = mkForce [];
+
+      serviceConfig = mkServiceConfig;
+
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.qwen4ModelPath;
+        port = cfg.qwen4Port;
+        contextSize = cfg.minContextSize;
+        parallel = 1;
+        ubatchSize = cfg.qwen4UbatchSize;
+        enableSpeculative = cfg.qwen4EnableSpeculative;
+        specType = "draft-mtp";
+        draftModelPath = cfg.qwen4DraftModelPath;
+        specDraftNMax = cfg.qwen4SpecDraftNMax;
+        kvCacheType = cfg.minKvCacheType;
+        alias = cfg.qwen4Alias;
+      };
+
+      script = serverScript;
+    };
+
+    systemd.services.inkling2-min = mkIf (cfg.inkling2ModelPath != null) {
+      description = "llama.cpp — Inkling-2-Mini (min, 1 slot, ${toString cfg.minContextSize} ctx)";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = mkForce [];
+
+      serviceConfig = mkServiceConfig;
+
+      scriptArgs = mkServerArgs {
+        modelPath = cfg.inkling2ModelPath;
+        port = cfg.inkling2Port;
+        contextSize = cfg.minContextSize;
+        parallel = 1;
+        ubatchSize = cfg.inkling2UbatchSize;
+        enableSpeculative = false;
+        kvCacheType = cfg.minKvCacheType;
         alias = cfg.inkling2Alias;
       };
 

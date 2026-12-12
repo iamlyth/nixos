@@ -5,6 +5,9 @@
 #   sudo systemctl start qwen4-assist             # Qwen4-35B-A3B, 1 slot  (port 8001)
 #   sudo systemctl start inkling2-programming     # Inkling-2-Mini, 5 slots (port 8002)
 #   sudo systemctl start inkling2-assist          # Inkling-2-Mini, 1 slot  (port 8002)
+#   sudo systemctl start qwen4-min                # Qwen4-35B-A3B, 1 slot, 128k (port 8001)
+#   sudo systemctl start inkling2-min             # Inkling-2-Mini, 1 slot, 128k (port 8002)
+# The four 1M-context units are mutually exclusive; the two *-min units are not.
 # Open WebUI is disabled on desktop (dedicated LXC connects remotely).
 # Tatchi: llama-server (CUDA) auto-starts at boot with the fine-tuned HA
 #   model. Ollama disabled to maximize memory headroom on 8GB Jetson.
@@ -116,6 +119,18 @@ in {
         type = types.str;
         default = "q8_0";
         description = "KV cache type (-ctk/-ctv).";
+      };
+
+      minKvCacheType = mkOption {
+        type = types.str;
+        default = "q8_0";
+        description = "KV cache type (-ctk/-ctv) for the *-min units.";
+      };
+
+      minContextSize = mkOption {
+        type = types.int;
+        default = 131072;
+        description = "Total context for qwen4-min and inkling2-min (1 slot each).";
       };
 
       acceleration = mkOption {
@@ -335,6 +350,8 @@ in {
       port = cfg.llamaServer.port;
       contextSize = cfg.llamaServer.contextSize;
       kvCacheType = cfg.llamaServer.kvCacheType;
+      minKvCacheType = cfg.llamaServer.minKvCacheType;
+      minContextSize = cfg.llamaServer.minContextSize;
       parallel = cfg.llamaServer.parallel;
       ubatchSize = cfg.llamaServer.ubatchSize;
       gpuLayers = cfg.llamaServer.gpuLayers;

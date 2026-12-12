@@ -92,8 +92,12 @@
   #   sudo systemctl start qwen4-assist             # Qwen4-35B-A3B, 1 slot, full ctx  (port 8001)
   #   sudo systemctl start inkling2-programming     # Inkling-2-Mini, 5 parallel slots (port 8002)
   #   sudo systemctl start inkling2-assist          # Inkling-2-Mini, 1 slot, full ctx  (port 8002)
-  # Starting either programming unit stops all other llama.cpp profiles first.
-  # Only qwen4-assist and inkling2-assist can run at the same time.
+  #   sudo systemctl start qwen4-min                # Qwen4-35B-A3B, 1 slot, 128k ctx   (port 8001)
+  #   sudo systemctl start inkling2-min             # Inkling-2-Mini, 1 slot, 128k ctx   (port 8002)
+  # Starting any of the four full-context units (1M ctx) stops the others first.
+  # qwen4-min and inkling2-min have no conflicts and can run at the same time.
+  # Port 8001 is shared by the three Qwen4 units and 8002 by the three Inkling
+  # units: stop the running unit on a port before starting another one on it.
   #
   # Qwen4-35B-A3B: MoE (3B active), MTP speculative decoding embedded in GGUF.
   #   Requires llama.cpp with qwen4_moe support (PR #33626, ≥ Dec 3 2026 build).
@@ -125,24 +129,29 @@
 
       # Qwen4-35B-A3B — primary model, MTP speculative decoding (embedded).
       # Optimized to match Qwen3.6-35B-A3B speeds on Strix Halo:
-      #   gpuLayers=99, flashAttention, q8_0 KV, warmup, mmap, MTP draft-mtp.
+      #   gpuLayers=99, flashAttention, q4_0 KV, warmup, mmap, MTP draft-mtp.
       qwen4ModelPath = "/home/lalobied/.models/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf";
       qwen4Alias = "Qwen4-35B-A3B";
       qwen4Port = 8001;
-      qwen4ContextSize = 262144;  # 65536 per slot × 4 parallel slots
+      qwen4ContextSize = 1048576;  # 262144 per slot × 4 parallel slots (model max)
       qwen4Parallel = 4;
 
       # Inkling-2-Mini — looped layers, no speculative decoding.
-      # Keeps existing optimizations: 131072 ctx, 2048 ubatch.
+      # Keeps 2048 ubatch (faster prefill on Strix Halo); ctx is the model max.
       inkling2ModelPath = "/home/lalobied/.models/inkling-2-mini/Inkling-2-Mini-IQ4_NL.gguf";
       inkling2Alias = "Inkling-2-Mini";
       inkling2Port = 8002;
-      inkling2ContextSize = 131072;  # 26214 per slot × 5 parallel slots
+      inkling2ContextSize = 1048576;  # ~209715 per slot × 5 parallel slots (model max)
       inkling2UbatchSize = 2048;  # larger micro-batch for faster prefill on Strix Halo
       inkling2Parallel = 5;
 
-      # Shared settings (apply to all units)
-      kvCacheType = "q8_0";
+      # KV cache type: the four 1M units use q4_0 (q8_0 at 1M is estimated to
+      # overrun 64 GB); the two 128k *-min units keep q8_0.
+      kvCacheType = "q4_0";
+      minKvCacheType = "q8_0";
+      minContextSize = 131072;  # total ctx for qwen4-min / inkling2-min, 1 slot each
+
+      # Other shared settings (apply to all units)
       enableSpeculative = true;  # Qwen4 MTP (Inkling units override to false)
       enableReasoning = true;    # Qwen4 hybrid thinking
     };
