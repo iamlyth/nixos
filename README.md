@@ -40,6 +40,7 @@ sudo nixos-rebuild switch --flake .#<hostname>
 | `wsl` | Windows Subsystem for Linux (x86_64) | Portable dev environment. |
 | `paperLXC` | Proxmox LXC | Paperless-ngx + FTP intake. |
 | `photoLXC` | Proxmox LXC | Immich photo library. |
+| `aiLXC` | Proxmox LXC | Open WebUI on TCP 8080; inference runs on desktopOS. |
 | `pijukeboxOS` | Raspberry Pi 4 (aarch64) | Spotify Connect endpoint + Bluetooth audio sink. |
 
 ## Common Workflows
@@ -110,8 +111,16 @@ scp result/tarball/nixos-system-x86_64-linux.tar.xz \
 Create the container in Proxmox from that template, then SSH in, clone this repo, and switch to the LXC host config:
 
 ```bash
-sudo nixos-rebuild switch --flake .#paperLXC   # or .#photoLXC
+sudo nixos-rebuild switch --flake .#paperLXC   # or .#photoLXC / .#aiLXC
 ```
+
+For a **new `aiLXC`**, you can instead build the configured guest directly on a NixOS machine:
+
+```bash
+nix build .#nixosConfigurations.aiLXC.config.system.build.tarball
+```
+
+Upload the archive under `result/tarball/` to Proxmox CT Templates, then create an **unprivileged** CT with nesting and keyctl enabled. Assign its root disk, VLAN and address in Proxmox; the flake does not assume a CT ID or static IP. No GPU passthrough is needed. Open `http://<guest-ip>:8080` on the LAN to create the first admin account before exposing the UI more widely. The guest must resolve `desktop.home` and reach TCP 8001 (Qwen4) and 8002 (Inkling); start the desired model on desktopOS. Open WebUI data lives in `/var/lib/open-webui` on the guest.
 
 Notes:
 
