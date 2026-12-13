@@ -5,6 +5,9 @@
 # and Redis in the compose stack. The compose file is committed alongside
 # this module; the .env file (with secrets) is generated at runtime.
 #
+# Branded email templates live in authentik-email-templates/ next to this
+# module and are copied into place at service start.
+#
 # The image tag is pinned via the `version` option — bump it to upgrade,
 # following Authentik's sequential minor-version upgrade path.
 #
@@ -104,6 +107,9 @@ in
       };
       preStart = ''
         mkdir -p /var/lib/authentik/{data,certs,custom-templates}
+        # Branded email templates. Adds or overwrites files only; anything
+        # copied here by hand is left in place.
+        cp -r --no-preserve=mode ${./authentik-email-templates}/. /var/lib/authentik/custom-templates/
         cat > /var/lib/authentik/.env << EOF
         PG_PASS=${cfg.postgresPassword}
         AUTHENTIK_SECRET_KEY=${cfg.secretKey}

@@ -1,0 +1,9 @@
+{% load humanize %}{% autoescape off %}Hi {{ user.username }},
+
+You've been invited to join tatchi. Open the link below to come on in and set up your account.{% if expires %} Your invitation is open for {{ expires|timeuntil }}.{% endif %}
+
+{{ url }}
+
+--
+tatchi -- our little world.
+{% endautoescape %}

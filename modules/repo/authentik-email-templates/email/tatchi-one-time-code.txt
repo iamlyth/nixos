@@ -1,0 +1,11 @@
+{% load humanize %}{% autoescape off %}Hi {{ user.username }},
+
+Use this little code to finish signing in:
+
+    {{ token }}
+
+The code is good for {{ expires|timeuntil }}. If you weren't trying to sign in, you can simply ignore this email.
+
+--
+tatchi -- our little world.
+{% endautoescape %}

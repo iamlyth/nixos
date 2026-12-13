@@ -1,0 +1,23 @@
+{% extends "tatchi/email-base.html" %}
+{% comment %}
+  Confirm a new account. Variables from Authentik: user, expires, url.
+{% endcomment %}
+{% block heading %}Welcome to tatchi!{% endblock %}
+
+{% block intro %}
+<p style="margin:0 0 12px">Hi {{ user.username }},</p>
+<p style="margin:0 0 26px">One little step and you're all set. Tap the button below to confirm your account.</p>
+{% endblock %}
+
+{% block action %}
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+  <tr>
+    <td align="center" style="background-color:#28675E;border-radius:15px">
+      <a id="confirm" href="{{ url }}" rel="noopener noreferrer" target="_blank" style="display:block;padding:15px 12px;font-family:'Trebuchet MS','Gill Sans','Segoe UI',Verdana,Arial,sans-serif;font-size:17px;font-weight:bold;line-height:1.3;color:#FFF8E8;text-decoration:none;border-radius:15px">Confirm my account</a>
+    </td>
+  </tr>
+</table>
+{% endblock %}
+
+{% block note %}If the button doesn't work, copy this link into your browser:<br>
+<a href="{{ url }}" rel="noopener noreferrer" target="_blank" style="color:#28675E;word-break:break-all">{{ url }}</a>{% endblock %}

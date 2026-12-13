@@ -1,0 +1,23 @@
+{% autoescape off %}Hello,
+
+Something happened in our little world that you asked to hear about.
+
+    {{ body }}
+{%- if link %}
+
+Open this link: {{ link.target }}
+{%- endif %}
+{%- if key_value %}
+
+Additional attributes:
+{% for key, value in key_value.items %}    {{ key }}: {{ value }}
+{% endfor %}
+{%- endif %}
+{%- if source %}
+
+This email was sent by the tatchi alert "{{ source.from }}".
+{%- endif %}
+
+--
+tatchi -- our little world.
+{% endautoescape %}
