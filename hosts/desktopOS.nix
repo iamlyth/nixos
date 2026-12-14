@@ -145,10 +145,9 @@
       inkling2UbatchSize = 2048;  # larger micro-batch for faster prefill on Strix Halo
       inkling2Parallel = 5;
 
-      # KV cache type: the four 1M units use q4_0 (q8_0 at 1M is estimated to
-      # overrun 64 GB); the two 128k *-min units keep q8_0.
+      # KV cache type: all six units (1M and 128k) use q4_0.
       kvCacheType = "q4_0";
-      minKvCacheType = "q8_0";
+      minKvCacheType = "q4_0";
       minContextSize = 131072;  # total ctx for qwen4-min / inkling2-min, 1 slot each
 
       # Other shared settings (apply to all units)
