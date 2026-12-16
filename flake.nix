@@ -205,6 +205,12 @@
           homeStateVersion = "25.11";
         };
 
+        bonjourLXC = mkSystem {
+          hostModule = ./hosts/bonjourLXC.nix;
+          homeProfile = ./home-manager/server-home.nix;
+          homeStateVersion = "26.11";
+        };
+
         # The bare Pi base. Also the source for packages.aarch64-linux.piImage,
         # so it pulls in nixos-raspberrypi's sd-image module.
         pitemplate = mkPiSystem [
