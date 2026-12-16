@@ -3,30 +3,15 @@
     "type": "github-head",
     "owner": "anthropics",
     "repo": "claude-plugins-official",
-    "rev": "0742692199b49af5c6c33cd68ee674fb2e679d50",
-    "hash": "sha256-5h7uXbqtuguCw9AMpEFJiKAH7ZmGgJJvm3yyec6+BXE="
+    "rev": "c976f697a0dd0ea98e9836908c6954f490674239",
+    "hash": "sha256-YpD1aY2qbQWz56v7EeuQDZNbUCZTEbecILQQN08uPJ0="
   },
   "claude-skills": {
     "type": "github-head",
     "owner": "anthropics",
     "repo": "skills",
-    "rev": "f458cee31a7577a47ba0c9a101976fa599385174",
-    "hash": "sha256-jKNYFom6R+Qw7LQ8vFPBe51JpqIP0tTSY8LM4aPlnT4="
-  },
-  "claude-context-mode": {
-    "type": "github-release",
-    "owner": "mksglu",
-    "repo": "context-mode",
-    "rev": "8d685716596ce6315d6521cb1669f6c07b372c82",
-    "hash": "sha256-cPYBI8N1htSjpetL33/hS6EAFN1G0fjoWwpkP5W0A3E=",
-    "version": "1.0.136",
-    "note": "If upstream's runtime dependencies changed, sync home-manager/repo/context-mode-deps/package.json and run: scripts/update-deps.sh claude-context-mode-deps"
-  },
-  "claude-context-mode-deps": {
-    "type": "npm-deps",
-    "dir": "home-manager/repo/context-mode-deps",
-    "nixpkgs": "nixpkgs",
-    "npmDepsHash": "sha256-0J3z+CgKV9FinGNIqKohPUvrarqeSJyAPRygePagiFI="
+    "rev": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+    "hash": "sha256-nRGOpLtU+chTbXIm5j9nKTLWFhGz4I16NF3f0GAZibU="
   },
   "pi-extensions": {
     "type": "npm-deps",
@@ -34,15 +19,25 @@
     "nixpkgs": "pi-nix.inputs.nixpkgs",
     "fetcherVersion": 2,
     "managePackages": true,
-    "npmDepsHash": "sha256-biptmC8Yh1EQOWlE8CTG4Th6/bVVWkZnc89O52QyI+o="
+    "npmDepsHash": "sha256-ubuoK82jCPCqN1r0/+ScKB1r8IUdYI4vXq0D+juwlac="
   },
   "ralph-orchestrator": {
     "type": "github-release",
     "owner": "mikeyobrien",
     "repo": "ralph-orchestrator",
-    "rev": "407cb96b25a5705a779d598282d070e6f80f712c",
-    "hash": "sha256-aHvMkWU7st7ormrbHWISwQo+1an9XBiBJB/7fo3ErXo=",
-    "version": "2.10.1"
+    "rev": "7d36cc76495e2145699d0191d35414f0e9d7a801",
+    "hash": "sha256-VqqXZ9N34hfx0UEa3iAlE8fn0PDu7pK9DKOMUsiKbt8=",
+    "version": "2.12.0"
+  },
+  "codex-cli": {
+    "type": "npm-tarball",
+    "package": "@openai/codex",
+    "platform": "linux-x64",
+    "release": {
+      "version": "0.177.4",
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-x64.tgz",
+      "hash": "sha512-DRvCCqRt4krDATyxcEYVHHniCshGkSlDOAyZXp0APe1y9F3ZFlDnNKZSnGVtQVUPhjR/h5t4GeT8jCp/kUnfFw=="
+    }
   },
   "chatgpt-desktop": {
     "type": "apt",
@@ -51,9 +46,9 @@
     "component": "main",
     "arch": "amd64",
     "package": "chatgpt",
-    "version": "26.1007.21434",
-    "filename": "pool/main/c/chatgpt/chatgpt_26.1007.21434_amd64.deb",
-    "hash": "sha256-J2tTQcPXSyYdOtUhBvf6ft3gaEHkdn/ipAy1QJmx8+0=",
+    "version": "26.1212.21740",
+    "filename": "pool/main/c/chatgpt/chatgpt_26.1212.21740_amd64.deb",
+    "hash": "sha256-ePp5Ab63Z5Z5+FVLkMI1cdOhSZKKdr3UfPOWkzDHGZc=",
     "note": "OpenAI keeps only the latest .deb in the repo; rebuild soon after updating so the old one is not needed."
   }
 }

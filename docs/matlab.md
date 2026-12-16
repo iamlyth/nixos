@@ -7,7 +7,7 @@ plain directory and launched through an FHS wrapper.
 Nothing about MATLAB lives in this NixOS config — no module, no `nixos-rebuild`.
 The only system-side requirements are already satisfied here:
 
-- `nix-command` + `flakes` — enabled in `hosts/wixomOS.nix`.
+- `nix-command` + `flakes` are enabled in `hosts/xenonOS.nix`.
 - `direnv` + `nix-direnv` — enabled in `home-manager/repo/zsh.nix`.
 
 The reusable launcher template lives **outside** this repo at

@@ -66,7 +66,7 @@ which the nix modules read via `importJSON`:
 | Pin | Consumed by | What it is |
 |-----|-------------|------------|
 | `claude-plugins-official`, `claude-skills` | `home-manager/repo/claude.nix` | Claude Code plugin and skill sources (GitHub rev + hash). |
-| `claude-context-mode`, `claude-context-mode-deps` | `home-manager/repo/claude.nix` | The context-mode plugin for Claude Code, plus the `npmDepsHash` for its runtime dependencies. |
+| `context-mode` | `home-manager/repo/claude.nix`, `home-manager/repo/pi.nix` | The shared Context Mode npm release for Claude Code and Pi. |
 | `pi-extensions` | `home-manager/repo/pi.nix` | `npmDepsHash` for the pi coding-agent extensions (`context-mode`, `@tintinweb/pi-subagents`); their versions live in `home-manager/repo/pi-extensions-deps/package.json`. |
 
 Update them with `scripts/update-deps.sh`: `--check` reports what is outdated

@@ -71,9 +71,7 @@ let
   # To update:
   # scripts/update-deps.sh context-mode "@juicesharp/rpiv-voice" "@tintinweb/pi-subagents"
   #
-  # Built with pi.nix's own nixpkgs, not ours: context-mode ships the native
-  # better-sqlite3 addon, which must match the node ABI that pi itself is
-  # wrapped with.
+  # Use the same Node runtime as pi-nix for the extension dependency build.
   # NOTE: scripts/update-deps.sh regenerates npmDepsHash from a derivation
   # built out of the pin's dir/nixpkgs/fetcherVersion fields in pins.json;
   # if you change this derivation's shape, update those fields to match.
@@ -436,11 +434,11 @@ let
           # rebuild. Never leave the same extension both pinned here AND installed
           # in ~/.pi/agent, or pi loads it twice (conflict diagnostics).
           extensions = [
-            "${piExtensionDeps}/node_modules/context-mode/build/adapters/pi/extension.js"
+            "${piExtensionDeps}/node_modules/context-mode/pi/index.js"
             "${piExtensionDeps}/node_modules/@juicesharp/rpiv-voice/index.ts"
             "${piExtensionDeps}/node_modules/@tintinweb/pi-subagents/src/index.ts"
           ];
-          skills = [ "${piExtensionDeps}/node_modules/context-mode/skills" ];
+          skills = [ "${piExtensionDeps}/node_modules/context-mode/pi/skills" ];
 
           # Load the Firecrawl credential at runtime so it never enters the Nix
           # store. pi.nix exports file-backed values before starting the agent.
@@ -551,11 +549,11 @@ let
       {
         config.pi.coding-agent = {
           extensions = [
-            "${piExtensionDeps}/node_modules/context-mode/build/adapters/pi/extension.js"
+            "${piExtensionDeps}/node_modules/context-mode/pi/index.js"
             "${piExtensionDeps}/node_modules/@juicesharp/rpiv-voice/index.ts"
             "${piExtensionDeps}/node_modules/@tintinweb/pi-subagents/src/index.ts"
           ];
-          skills = [ "${piExtensionDeps}/node_modules/context-mode/skills" ];
+          skills = [ "${piExtensionDeps}/node_modules/context-mode/pi/skills" ];
 
           # Separate agent config directory so settings/models don't collide
           # with the primary instance. CONTEXT_MODE_DATA_DIR isolates the
@@ -613,6 +611,10 @@ let
             # Firecrawl credential (file-backed, read-only — see credential
             # boundary note above)
             ++ firecrawlJailArgs combinators
+            ++ lib.optional (cfg.pi2.matlabRoot != null) (
+              let root = escapeShellArg cfg.pi2.matlabRoot;
+              in unsafe-add-raw-args "--ro-bind-try ${root} ${root}"
+            )
             # Optional, dedicated runner credentials only. A mandatory read-only
             # bind is used so Bubblewrap also fails closed if the directory vanishes
             # between outer-wrapper validation and jail setup. Never expose the
@@ -725,6 +727,12 @@ in
           Model id written to pi2's settings as defaultModel. Must be a model
           the chosen provider serves.
         '';
+      };
+
+      matlabRoot = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "MATLAB installation to mount read-only inside the pi2 jail.";
       };
 
       sshRunner = {

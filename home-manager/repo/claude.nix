@@ -10,54 +10,35 @@ with lib; let
   claudeSkills = pkgs.fetchFromGitHub {
     inherit (pins."claude-skills") owner repo rev hash;
   };
-  contextMode = pkgs.fetchFromGitHub {
-    inherit (pins."claude-context-mode") owner repo rev hash;
-  };
-
-  # Runtime deps that start.mjs would normally npm-install at runtime.
-  # better-sqlite3 is a native addon compiled against pkgs.nodejs.
-  # When running under Bun (which has bun:sqlite built-in), better-sqlite3
-  # is never loaded — but we include it for Node fallback correctness.
-  # To update: scripts/update-deps.sh claude-context-mode-deps
-  contextModeDeps = pkgs.buildNpmPackage {
-    pname = "context-mode-runtime-deps";
-    version = "1.0.0";
-    src = ./context-mode-deps;
-    npmDepsHash = pins."claude-context-mode-deps".npmDepsHash;
-    nativeBuildInputs = [ pkgs.python3 ];
-    dontBuild = true;
-    installPhase = ''
-      mkdir -p $out
-      cp -r node_modules $out/
-    '';
-  };
-
-  # Combines the pre-compiled bundles with node_modules.
-  # server.bundle.mjs is the actual MCP server — start.mjs (the bootstrapper
-  # that does runtime npm installs into its own dir) is intentionally excluded.
-  # server.bundle.mjs uses import.meta.url to resolve siblings, so scripts/,
-  # configs/, hooks/, and node_modules must be co-located in $out.
-  contextModePkg = pkgs.stdenv.mkDerivation {
+  # Share the npm release pinned for Pi. The v2 archive ships the built
+  # Claude plugin and uses Node's built-in SQLite.
+  contextMode = (importJSON ./pi-extensions-deps/package-lock.json).packages."node_modules/context-mode";
+  contextModePkg = pkgs.stdenvNoCC.mkDerivation {
     pname = "context-mode";
-    version = pins."claude-context-mode".version;
-    src = contextMode;
+    inherit (contextMode) version;
+    src = pkgs.fetchurl {
+      url = contextMode.resolved;
+      hash = contextMode.integrity;
+    };
     nativeBuildInputs = [ pkgs.jq ];
     installPhase = ''
-      mkdir -p $out
-      cp server.bundle.mjs cli.bundle.mjs $out/
-      cp package.json stats.json $out/
-      cp -r hooks skills configs scripts bin $out/
-      # Copy .claude-plugin for Claude Code native plugin registration,
-      # but patch plugin.json to use bun + server.bundle.mjs instead of
-      # node + start.mjs (which does runtime npm installs, broken on NixOS).
-      cp -r .claude-plugin $out/
-      jq '.mcpServers["context-mode"] = {"command": "${pkgs.bun}/bin/bun", "args": ["'"$out"'/server.bundle.mjs"]}' \
-        $out/.claude-plugin/plugin.json > $out/.claude-plugin/plugin.json.tmp
-      mv $out/.claude-plugin/plugin.json.tmp $out/.claude-plugin/plugin.json
-      # Symlink node_modules as a sibling so ESM resolution (and createRequire)
-      # finds externals by walking up from server.bundle.mjs
-      ln -s ${contextModeDeps}/node_modules $out/node_modules
+      runHook preInstall
+      mkdir -p "$out/.claude-plugin" "$out/hooks"
+      cp LICENSE README.md package.json cli.mjs hook.mjs server.mjs run.mjs search.mjs "$out/"
+      cp -r fixtures skills "$out/"
+      # Settings register the hooks directly, so keep one registration.
+      jq --arg node "${lib.getExe pkgs.nodejs}" \
+        'del(.hooks) | .mcpServers["context-mode"].command = $node' \
+        .claude-plugin/plugin.json > "$out/.claude-plugin/plugin.json"
+      jq --arg node "${lib.getExe pkgs.nodejs}" --arg root "$out" \
+        '.hooks[][].hooks[].command |= (sub("^node "; $node + " ") | split("''${CLAUDE_PLUGIN_ROOT}") | join($root))' \
+        hooks/claude-code.json > "$out/hooks/claude-code.json"
+      runHook postInstall
     '';
+  };
+  contextModeServer = {
+    command = lib.getExe pkgs.nodejs;
+    args = [ "${contextModePkg}/server.mjs" "--agent" "claude-code" ];
   };
 in {
   options.claudemodule = {
@@ -80,77 +61,19 @@ in {
     # plugin system generates — required for the MCP server to be started.
     home.activation.claudeSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] (
       let
-        settings = pkgs.writeText "claude-settings.json" (builtins.toJSON {
+        settingsBase = pkgs.writeText "claude-settings-base.json" (builtins.toJSON {
           skipAutoPermissionPrompt = true;
           teammateMode = "tmux";
           env = {
             CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1";
           };
           enabledPlugins = { "context-mode" = true; };
-          mcpServers = {
-            "plugin_context-mode_context-mode" = {
-              command = "${pkgs.bun}/bin/bun";
-              args = [ "${contextModePkg}/server.bundle.mjs" ];
-            };
-          };
-          hooks = {
-            PreToolUse = [
-              {
-                matcher = "";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.bun}/bin/bun ${contextModePkg}/hooks/pretooluse.mjs";
-                  }
-                ];
-              }
-            ];
-            PostToolUse = [
-              {
-                matcher = "";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.bun}/bin/bun ${contextModePkg}/hooks/posttooluse.mjs";
-                  }
-                ];
-              }
-            ];
-            PreCompact = [
-              {
-                matcher = "";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.bun}/bin/bun ${contextModePkg}/hooks/precompact.mjs";
-                  }
-                ];
-              }
-            ];
-            SessionStart = [
-              {
-                matcher = "";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.bun}/bin/bun ${contextModePkg}/hooks/sessionstart.mjs";
-                  }
-                ];
-              }
-            ];
-            UserPromptSubmit = [
-              {
-                matcher = "";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.bun}/bin/bun ${contextModePkg}/hooks/userpromptsubmit.mjs";
-                  }
-                ];
-              }
-            ];
-          };
+          mcpServers."plugin_context-mode_context-mode" = contextModeServer;
         });
+        settings = pkgs.runCommand "claude-settings.json" { } ''
+          ${lib.getExe pkgs.jq} -s '.[0] * .[1]' \
+            ${settingsBase} ${contextModePkg}/hooks/claude-code.json > "$out"
+        '';
       in
       ''
         mkdir -p "$HOME/.claude/plugins"
@@ -164,7 +87,7 @@ in {
             echo '{"version":2,"plugins":{}}' > "$PLUGINS_FILE"
           fi
           ${pkgs.jq}/bin/jq \
-            '."plugins"["context-mode"] = [{"scope":"user","installPath":"${contextModePkg}","version":"${contextModePkg.version}","installedAt":"2026-05-19T14:20:47.000Z","lastUpdated":"2026-05-19T14:20:47.000Z","gitCommitSha":"${pins."claude-context-mode".rev}"}]' \
+            '."plugins"["context-mode"] = [{"scope":"user","installPath":"${contextModePkg}","version":"${contextModePkg.version}","installedAt":"2026-05-19T14:20:47.000Z","lastUpdated":"2026-05-19T14:20:47.000Z"}]' \
             "$PLUGINS_FILE" > "$PLUGINS_FILE.tmp" && mv "$PLUGINS_FILE.tmp" "$PLUGINS_FILE"
 
           # Claude Code reads user mcpServers from ~/.claude.json (via P8()), NOT settings.json.
@@ -175,15 +98,11 @@ in {
             echo '{}' > "$CLAUDE_JSON"
           fi
           ${pkgs.jq}/bin/jq \
-            '.mcpServers["plugin_context-mode_context-mode"] = {"command": "${pkgs.bun}/bin/bun", "args": ["${contextModePkg}/server.bundle.mjs"]}' \
+            '.mcpServers["plugin_context-mode_context-mode"] = ${builtins.toJSON contextModeServer}' \
             "$CLAUDE_JSON" > "$CLAUDE_JSON.tmp" && mv "$CLAUDE_JSON.tmp" "$CLAUDE_JSON"
         fi
       ''
     );
-    # ctx-doctor skill resolves CLI as 2 levels up from skills/ctx-doctor (~/.claude)
-    home.file.".claude/cli.bundle.mjs" = {
-      source = "${contextModePkg}/cli.bundle.mjs";
-    };
     home.file.".claude/plugins/context-mode" = {
       source = "${contextModePkg}";
       recursive = true;
@@ -208,20 +127,8 @@ in {
       source = "${claudeSkills}/skills/pptx";
       recursive = true;
     };
-    home.file.".claude/skills/context-mode" = {
-      source = "${contextModePkg}/skills/context-mode";
-      recursive = true;
-    };
     home.file.".claude/skills/ctx-doctor" = {
       source = "${contextModePkg}/skills/ctx-doctor";
-      recursive = true;
-    };
-    home.file.".claude/skills/ctx-insight" = {
-      source = "${contextModePkg}/skills/ctx-insight";
-      recursive = true;
-    };
-    home.file.".claude/skills/ctx-purge" = {
-      source = "${contextModePkg}/skills/ctx-purge";
       recursive = true;
     };
     home.file.".claude/skills/ctx-stats" = {

@@ -24,7 +24,6 @@
   };
 
   boot.consoleLogLevel = 3;
-  boot.initrd.verbose = false;
   boot.kernelParams = [
     "quiet"
     "udev.log_level=3"
@@ -53,6 +52,28 @@
   # HARDWARE CONFIG ENDS HERE
 
   nixpkgs.config.allowUnfree = true; #  allow proprietary packages
+  nixpkgs.overlays = [
+    # Overlay added 2026-12-14. Nixpkgs #361163 / GNOME Control Center #3281:
+    # Settings hides Desktop Sharing when the system Remote Login unit is linked.
+    (final: prev: {
+      gnome-control-center = prev.gnome-control-center.overrideAttrs (old: {
+        postPatch = (old.postPatch or "") + ''
+          substituteInPlace panels/system/cc-system-panel.c \
+            --replace-fail 'CcServiceState service_state;' \
+              'CcServiceState service_state;
+               GSettingsSchemaSource *schema_source = g_settings_schema_source_get_default ();
+               g_autoptr(GSettingsSchema) sharing_schema = schema_source
+                   ? g_settings_schema_source_lookup (schema_source, "org.gnome.desktop.remote-desktop.rdp", TRUE)
+                   : NULL;' \
+            --replace-fail '/* Hide the remote-desktop page if the g-r-d service is either "masked", "static", or "not-found". */' \
+              '/* Show the page when Desktop Sharing or Remote Login is available. */' \
+            --replace-fail 'service_state == CC_SERVICE_STATE_ENABLED || service_state == CC_SERVICE_STATE_DISABLED);' \
+              'sharing_schema != NULL ||
+                             service_state == CC_SERVICE_STATE_ENABLED || service_state == CC_SERVICE_STATE_DISABLED);'
+        '';
+      });
+    })
+  ];
 
   # # # SHELL
   programs.zsh.enable = true;
@@ -81,7 +102,13 @@
     firefox 
     gparted
     gnome-tweaks    #  for fixing my fonts
+    evolution
   ];
+
+  programs.geary.enable = false;
+  # GNOME Online Accounts provides the Microsoft 365 OAuth token.
+  # Evolution EWS supplies the mail, calendar, and contacts backend.
+  services.gnome.evolution-data-server.plugins = [ pkgs.evolution-ews ];
 
   # DESKTOP OPTIONS
   desktop = {
@@ -91,6 +118,13 @@
     intel.enable = false;
     rdp.enable = false;
   };
+
+  programs.dconf.profiles.user.databases = [
+    {
+      settings."org/gnome/desktop/remote-desktop/rdp".screen-share-mode = "extend";
+      locks = [ "/org/gnome/desktop/remote-desktop/rdp/screen-share-mode" ];
+    }
+  ];
 
   sshmodule = {
     enable = true;
@@ -132,11 +166,12 @@
     networkmanager.enable = true;
     firewall = rec {
       enable = true;
+      allowedTCPPorts = [ 3389 ]; # GNOME Desktop Sharing for the logged-in session.
       allowedTCPPortRanges = [ ];
       allowedUDPPortRanges = allowedTCPPortRanges;
       trustedInterfaces = [ ];
     };
-  hostName = "lyth-desktop"; #  Define your hostname.
+    hostName = "xenonOS";
   };
 
   # enable sound

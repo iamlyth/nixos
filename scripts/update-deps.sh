@@ -17,6 +17,7 @@
 #   github-release  { owner, repo, rev, hash, version }    -> update to latest release tag
 #   npm-deps        { dir, nixpkgs, npmDepsHash,           -> regenerate dir's lockfile and
 #                     fetcherVersion?, managePackages? }      recompute npmDepsHash
+#   npm-tarball     { package, platform, release }        -> pin a platform archive from npm
 #   apt             { repo, suite, component, arch,        -> update to the newest version in
 #                     package, version, filename, hash }      the repo's Packages index
 # Optional on any entry: "note" (printed after updating it).
@@ -24,6 +25,9 @@
 # attrpath whose nixpkgs builds the deps (node ABI must match the consumer);
 # "managePackages": true additionally exposes each dependency in dir's
 # package.json as its own update target (bump to latest from the registry).
+# npm-tarball uses the package's latest version and the corresponding
+# <version>-<platform> archive. release is null until the first update,
+# then holds version, url and hash (the registry's SRI integrity).
 # apt fields: "filename" is the pool path relative to "repo"; "hash" is the
 # SRI form of the index's SHA256, so updating never downloads the .deb itself
 # (the next build verifies it).
@@ -46,22 +50,27 @@ jget() { # jget FILE key [key...] -> value or empty
   node -e 'let v=require(process.argv[1]); for (const k of process.argv.slice(2)) v=v?.[k]; console.log(v ?? "");' "$@"
 }
 
-jset() { # jset FILE value key [key...]
+jset() { # [--json] FILE value key [key...]
+  local format=string
+  if [ "$1" = --json ]; then
+    format=json
+    shift
+  fi
   node -e '
     const fs = require("fs");
-    const [file, value, ...keys] = process.argv.slice(1);
+    const [format, file, value, ...keys] = process.argv.slice(1);
     const obj = JSON.parse(fs.readFileSync(file, "utf8"));
     let t = obj;
     const last = keys.pop();
     for (const k of keys) t = t[k];
-    t[last] = value;
+    t[last] = format === "json" ? JSON.parse(value) : value;
     fs.writeFileSync(file, JSON.stringify(obj, null, 2) + "\n");
-  ' "$@"
+  ' "$format" "$@"
 }
 
 # --- pin registry, derived from pins.json ------------------------------------
 
-declare -A GH_MODE NPM_DIR NPM_DIRTY PKG_OWNER APT
+declare -A GH_MODE NPM_DIR NPM_DIRTY PKG_OWNER APT NPM_TARBALL
 
 load_pins() {
   while IFS=$'\t' read -r key type; do
@@ -69,6 +78,7 @@ load_pins() {
       github-head)    GH_MODE[$key]=head ;;
       github-release) GH_MODE[$key]=release ;;
       apt)            APT[$key]=1 ;;
+      npm-tarball)    NPM_TARBALL[$key]=1 ;;
       npm-deps)
         NPM_DIR[$key]="$ROOT/$(jget "$PINS" "$key" dir)"
         if [ "$(jget "$PINS" "$key" managePackages)" = "true" ]; then
@@ -93,6 +103,9 @@ print_targets() {
   done
   for k in "${!APT[@]}"; do
     echo "  $k  [apt: $(jget "$PINS" "$k" package) from $(jget "$PINS" "$k" repo)]"
+  done
+  for k in "${!NPM_TARBALL[@]}"; do
+    echo "  $k  [npm archive: $(jget "$PINS" "$k" package), $(jget "$PINS" "$k" platform)]"
   done
   for k in "${!PKG_OWNER[@]}"; do
     echo "  $k  [npm package in ${PKG_OWNER[$k]}]"
@@ -188,6 +201,39 @@ check_apt_pin() { # PIN_KEY
     echo "$key: up to date ($cur)"
   else
     echo "$key: $cur -> $version available"
+  fi
+}
+
+# --- npm tarball pins ---------------------------------------------------------
+
+npm_tarball_pin() { # PIN_KEY [--check]
+  local key="$1" package platform cur version release
+  package=$(jget "$PINS" "$key" package)
+  platform=$(jget "$PINS" "$key" platform)
+  cur=$(jget "$PINS" "$key" release version)
+  version=$(npm view "$package@latest" version)
+  if [ -z "$version" ]; then
+    echo "$key: npm did not return a version for $package" >&2
+    return 1
+  elif [ "$version" = "$cur" ]; then
+    echo "$key: up to date ($cur)"
+    return
+  fi
+
+  release=$(npm view "$package@$version-$platform" dist --json | node -e '
+    const version = process.argv[1];
+    const {tarball, integrity} = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    if (!tarball?.startsWith("https://") || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) {
+      throw new Error("npm did not return a tarball URL and SHA-512 integrity");
+    }
+    console.log(JSON.stringify({ version, url: tarball, hash: integrity }));
+  ' "$version")
+  if [ "${2:-}" = --check ]; then
+    echo "$key: ${cur:-unpinned} -> $version available"
+  else
+    jset --json "$PINS" "$release" "$key" release
+    echo "$key: ${cur:-unpinned} -> $version"
+    print_note "$key"
   fi
 }
 
@@ -299,6 +345,7 @@ case "$1" in -h|--help|help) usage; exit 0 ;; esac
 if [ "$1" = --check ]; then
   for k in "${!GH_MODE[@]}"; do check_github_pin "$k"; done
   for k in "${!APT[@]}"; do check_apt_pin "$k"; done
+  for k in "${!NPM_TARBALL[@]}"; do npm_tarball_pin "$k" --check; done
   for k in "${!PKG_OWNER[@]}"; do check_npm_pkg "$k"; done
   for k in "${!NPM_DIR[@]}"; do echo "$k: hash-only target (regenerates on demand or when its packages update)"; done
   exit 0
@@ -306,7 +353,7 @@ fi
 
 targets=("$@")
 if [ "${targets[0]}" = all ]; then
-  targets=("${!GH_MODE[@]}" "${!APT[@]}" "${!PKG_OWNER[@]}" "${!NPM_DIR[@]}")
+  targets=("${!GH_MODE[@]}" "${!APT[@]}" "${!NPM_TARBALL[@]}" "${!PKG_OWNER[@]}" "${!NPM_DIR[@]}")
 fi
 
 for t in "${targets[@]}"; do
@@ -314,6 +361,8 @@ for t in "${targets[@]}"; do
     update_github_pin "$t"
   elif [ -n "${APT[$t]:-}" ]; then
     update_apt_pin "$t"
+  elif [ -n "${NPM_TARBALL[$t]:-}" ]; then
+    npm_tarball_pin "$t"
   elif [ -n "${PKG_OWNER[$t]:-}" ]; then
     update_npm_pkg "$t"
   elif [ -n "${NPM_DIR[$t]:-}" ]; then

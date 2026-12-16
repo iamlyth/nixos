@@ -138,10 +138,10 @@
           ];
         };
 
-        wixomOS = mkSystem {
+        xenonOS = mkSystem {
           unstable = false;
-          hostModule = ./hosts/wixomOS.nix;
-          homeProfile = ./home-manager/wixom-home.nix;
+          hostModule = ./hosts/xenonOS.nix;
+          homeProfile = ./home-manager/xenon-home.nix;
           homeExtraModules = [ inputs.nixvim.homeModules.nixvim ];
           specialArgs = { };
           extraModules = [

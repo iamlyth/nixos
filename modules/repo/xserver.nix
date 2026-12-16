@@ -58,6 +58,8 @@ in {
       excludePackages = [pkgs.xterm];
     };
 
+    programs.geary.enable = mkDefault true;
+
     environment.gnome.excludePackages = (with pkgs; [
     epiphany          #  browser
     gnome-text-editor #  text editor

@@ -188,7 +188,6 @@
     # desktop applications
     librewolf
     vivaldi
-    geary
     gparted
     darktable        #  photo editing  
     discord

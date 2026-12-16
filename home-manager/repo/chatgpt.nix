@@ -55,6 +55,7 @@ let
     };
 
     nativeBuildInputs = with pkgs; [
+      asar
       autoPatchelfHook
       dpkg
       makeWrapper
@@ -68,6 +69,28 @@ let
       runHook preUnpack
       dpkg-deb -x $src .
       runHook postUnpack
+    '';
+
+    # Crash fix: @parcel/watcher (the git repo watcher) asks detect-libc
+    # whether libc is glibc. Its checks all miss on NixOS: autoPatchelf moves
+    # PT_INTERP past the 2 KiB it reads of /proc/self/exe, and there is no
+    # /usr/bin/ldd. So it falls back to process.report.getReport(), which
+    # SIGILLs the main process when called from an Electron worker thread,
+    # a few seconds after launch. Answer "glibc" without generating a report.
+    # Done before installPhase prunes prebuilds the asar index still lists.
+    postPatch = ''
+      res=usr/lib/chatgpt/resources
+      asar extract $res/app.asar app-src
+      files=$(find app-src -path '*/detect-libc/lib/process.js')
+      [ -n "$files" ] || { echo "detect-libc not found in app.asar"; exit 1; }
+      for f in $files; do
+        substituteInPlace "$f" --replace-fail \
+          'report = process.report.getReport();' \
+          'report = { header: { glibcVersionRuntime: "nixos" } };'
+      done
+      rm -rf $res/app.asar $res/app.asar.unpacked
+      asar pack app-src $res/app.asar --unpack '*.node'
+      rm -rf app-src
     '';
 
     installPhase = ''
@@ -84,7 +107,7 @@ let
 
       makeWrapper $out/opt/chatgpt/ChatGPT $out/bin/chatgpt \
         --prefix LD_LIBRARY_PATH : ${makeLibraryPath runtimeLibs} \
-        --prefix PATH : ${makeBinPath [ pkgs.xdg-utils ]} \
+        --prefix PATH : ${makeBinPath [ pkgs.bubblewrap pkgs.xdg-utils ]} \
         --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--ozone-platform-hint=auto --enable-wayland-ime}}"
 
       # Keep the codex:// handler but don't let the app claim http(s) or
