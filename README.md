@@ -23,7 +23,7 @@ sudo nixos-rebuild switch --flake .#<hostname>
 | `flake.nix` | Inputs + `nixosConfigurations` for every host, plus the `nvim`, `lxctemplate`, and `piImage` package outputs. |
 | `lib/mkSystem.nix` | Factory that wires home-manager into each `nixosSystem` so the boilerplate stays in one place. |
 | `hosts/` | Per-host NixOS modules — bare-metal, VMs, Proxmox LXC hosts, the Pi jukebox. |
-| `templates/` | Image-source modules consumed by `packages.*` outputs (Proxmox LXC tarball, Raspberry Pi SD image). Not referenced by `nixosConfigurations`. |
+| `templates/` | Shared Proxmox VM, LXC, and Raspberry Pi base modules. The LXC and Pi bases also provide the bootstrap images. |
 | `modules/` | Reusable system modules. `modules/repo/*.nix` are toggleable services; the rest are core capabilities. |
 | `home-manager/` | User-space layer. `home-manager/repo/*.nix` are atomic tool configs; `*-home.nix` are role profiles. |
 | `config/` | Pure, framework-agnostic configuration data (`nvim.nix`), consumed by both home-manager and the standalone `packages.nvim` output. |
@@ -35,12 +35,19 @@ sudo nixos-rebuild switch --flake .#<hostname>
 |------|----------|------|
 | `desktopOS` | Framework Desktop (AMD AI Max) | Daily-driver desktop with gaming + local AI (Ollama/llama-server). |
 | `laptopOS` | Framework 13 (13th-gen Intel) | Daily-driver laptop. LUKS + TPM2 + lanzaboote secure boot. |
+| `xenonOS` | AMD desktop (x86_64) | GNOME workstation with MATLAB integration. |
 | `mediaOS` | Proxmox VM (x86_64) | Media library management. |
+| `authOS` | Proxmox VM (x86_64) | Authentik identity provider and SSO. |
 | `tatchiOS` | NVIDIA Jetson Orin Nano (aarch64) | Local AI host. |
 | `wsl` | Windows Subsystem for Linux (x86_64) | Portable dev environment. |
 | `paperLXC` | Proxmox LXC | Paperless-ngx + FTP intake. |
 | `photoLXC` | Proxmox LXC | Immich photo library. |
+| `radiusLXC` | Proxmox LXC | FreeRADIUS and daloRADIUS for UniFi VLAN assignment. |
+| `logOS` | Proxmox LXC | Prometheus and Grafana monitoring. |
 | `aiLXC` | Proxmox LXC | Open WebUI on TCP 8080; inference runs on desktopOS. |
+| `streamLXC` | Proxmox LXC | Media streaming with VAAPI hardware transcoding. |
+| `bonjourLXC` | Proxmox LXC | Avahi mDNS reflector for Bonjour discovery across VLANs. |
+| `pitemplate` | Raspberry Pi 4 (aarch64) | Base configuration for the bootable Pi SD image. |
 | `pijukeboxOS` | Raspberry Pi 4 (aarch64) | Spotify Connect endpoint + Bluetooth audio sink. |
 
 ## Common Workflows
