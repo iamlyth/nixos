@@ -1,5 +1,5 @@
 {
-  description = "A template that shows all standard flake outputs";
+  description = "NixOS configurations for workstations, servers, and homelab services";
 
   # Binary cache for the Pi flake — prebuilt linux_rpi4 kernels live here.
   # Massive build-time saver vs. compiling on x86_64 via binfmt.
