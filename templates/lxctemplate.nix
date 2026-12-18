@@ -1,5 +1,5 @@
 # templates/lxctemplate.nix
-{ modulesPath, config, lib, pkgs, ... }:
+{ modulesPath, config, lib, options, pkgs, ... }:
 {
   imports = [
     ../modules/ssh.nix
@@ -43,8 +43,13 @@
     extraGroups = [ "wheel" ];
   };
 
-  # mkDefault so hosts can pin their actual install version (radiusLXC uses 26.05)
-  system.stateVersion = lib.mkDefault "26.11";
+  # No shared stateVersion: each host file pins the version it was installed with.
+  assertions = [
+    {
+      assertion = options.system.stateVersion.highestPrio != (lib.mkOptionDefault { }).priority;
+      message = "lxctemplate: set system.stateVersion in this host's own file";
+    }
+  ];
 
   # Back up existing dotfiles instead of failing when home-manager
   # would clobber them (e.g. .zshrc on fresh containers).

@@ -14,6 +14,9 @@
     ../modules/ghostty-terminfo.nix
   ];
 
+  # Installed on 26.11.
+  system.stateVersion = "26.11";
+
   proxmoxLXC.manageHostName = true;
   networking.hostName = "bonjour";
 

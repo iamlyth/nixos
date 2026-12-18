@@ -12,6 +12,9 @@
     ../modules/ghostty-terminfo.nix
   ];
 
+  # Installed on 25.11.
+  system.stateVersion = "25.11";
+
   # Root filesystem (Proxmox LXC CT 127)
   fileSystems."/" = {
     device = "/dev/mapper/pve-vm--127--disk--0";

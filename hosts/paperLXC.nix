@@ -7,6 +7,9 @@
     ../modules/ghostty-terminfo.nix
   ];
 
+  # Installed on 25.11.
+  system.stateVersion = "25.11";
+
   # Hardware (Proxmox VM disk + CIFS family vault).
   boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" ];
   boot.kernelModules = [ "kvm-intel" ];

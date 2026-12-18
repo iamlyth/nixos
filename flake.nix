@@ -243,6 +243,8 @@
                 home-manager.useGlobalPkgs = true;
                 home-manager.useUserPackages = true;
               }
+              # Bootstrap image only; each host sets its own version in its host file.
+              { system.stateVersion = "26.11"; }
               ./templates/lxctemplate.nix
             ];
             format = "proxmox-lxc";
