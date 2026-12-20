@@ -1,14 +1,10 @@
 # hosts/logOS.nix
 # Prometheus + Grafana monitoring LXC (CT 118).
 #
-# Secrets are loaded from ../secrets/monitoringsecrets.nix (gitignored — not in
-# the public repo). Copy secrets/monitoringsecrets.example.nix to
-# secrets/monitoringsecrets.nix and fill in real values before building.
+# Secrets come from secrets/logOS.yaml (sops + age, committed encrypted — see
+# .sops.yaml). The age private key lives on the host at /var/lib/sops-nix/key.txt
+# and never enters the repo. Edit the encrypted file with `sops secrets/logOS.yaml`.
 { config, lib, pkgs, ... }:
-
-let
-  secrets = import ../secrets/monitoringsecrets.nix;
-in
 {
   imports = [
     ../templates/lxctemplate.nix
@@ -39,10 +35,20 @@ in
 
   proxmoxLXC.manageHostName = true;
 
+  sops = {
+    defaultSopsFile = ../secrets/logOS.yaml;
+    age.keyFile = "/var/lib/sops-nix/key.txt";
+  };
+
   monitoringmodule = {
     enable = true;
-    grafanaSecretKey = secrets.grafanaSecretKey;
-    haAuthToken = secrets.haAuthToken;
+    pveNode = "10.23.10.2"; # pve1
+    pveTokenName = "prometheus-token";
+    telegrafTargets = [ "10.23.10.2:9273" "10.23.10.3:9273" ]; # pve1, pve2 temperatures
+    alertEmail = {
+      enable = true;
+      recipient = "admin@wavecave.dev";
+    };
   };
 
   system.stateVersion = "26.05";
