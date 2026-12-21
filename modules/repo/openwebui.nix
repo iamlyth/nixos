@@ -139,10 +139,10 @@ in {
       }) // (optionalAttrs (!cfg.ollamaEnabled) {
         ENABLE_OLLAMA_API = "False";
       }) // (optionalAttrs (cfg.openaiBaseUrls != []) {
+        # Open WebUI's default persistent config applies: these values seed its config DB on first start only.
         OPENAI_API_BASE_URLS = concatStringsSep ";" cfg.openaiBaseUrls;
         # One placeholder per local llama.cpp endpoint; neither requires credentials.
         OPENAI_API_KEYS = concatStringsSep ";" (map (_: "llama-server") cfg.openaiBaseUrls);
-        ENABLE_PERSISTENT_CONFIG = "False";
       }) // (optionalAttrs cfg.oidcEnable {
         OAUTH_CLIENT_ID = cfg.oidcClientId;
         OAUTH_CLIENT_SECRET = cfg.oidcClientSecret;
