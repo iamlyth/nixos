@@ -1,0 +1,13 @@
+# Before 73-seat-late: no logind ACL, including on DualSense child devices.
+# The local Steam user is in input. Final assignments also protect against
+# later Steam hardware and 85-wolf.rules granting that group access.
+SUBSYSTEM=="input", ATTR{name}=="Wolf *virtual*", GOTO="wolf_private"
+SUBSYSTEMS=="input", ATTRS{name}=="Wolf *virtual*", GOTO="wolf_private"
+KERNEL=="hidraw*", ATTRS{uevent}=="*HID_NAME=Wolf *virtual*", GOTO="wolf_private"
+GOTO="wolf_done"
+
+LABEL="wolf_private"
+ENV{ID_SEAT}="seat9", ENV{LIBINPUT_IGNORE_DEVICE}="1", TAG-="uaccess", OWNER:="root", GROUP:="root", MODE:="0600"
+# InputPlumber special-cases virtual Bluetooth input nodes as real devices.
+SUBSYSTEM=="input", ENV{ID_BUS}="virtual"
+LABEL="wolf_done"

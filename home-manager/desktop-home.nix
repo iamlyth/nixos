@@ -1,9 +1,19 @@
 {
   config,
+  osConfig,
   pkgs,
   lib,
   ...
 }:
+let
+  wolf = osConfig.wolfmodule;
+  shared = wolf.enable && wolf.shareRetrodeckProfile;
+  retrodeck = pkgs.writeShellApplication {
+    name = "retrodeck-local";
+    runtimeInputs = [ pkgs.util-linux pkgs.flatpak pkgs.libnotify ];
+    text = builtins.readFile ../modules/repo/wolf/retrodeck-desktop.sh;
+  };
+in
 {
   imports = [
     ./repo/zsh.nix
@@ -18,7 +28,33 @@
     ./repo/tmux.nix
   ];
 
-  home.packages = [ pkgs.adwaita-fonts ];
+  home.packages = [ pkgs.adwaita-fonts ] ++ lib.optional shared retrodeck;
+
+  assertions = lib.optional shared {
+    assertion = wolf.desktopRetrodeck == "${config.home.homeDirectory}/retrodeck";
+    message = "The desktop and Wolf RetroDECK launchers must use the same ~/retrodeck library.";
+  };
+
+  # Shadow the exported Flatpak launchers for this user only. Both use the
+  # same advisory lock as the TV; don't change the Flatpak deployment.
+  home.file = lib.mkIf shared {
+    ".local/share/applications/net.retrodeck.retrodeck.desktop".text = ''
+      [Desktop Entry]
+      Type=Application
+      Name=RetroDECK
+      Icon=net.retrodeck.retrodeck
+      Exec=${lib.getExe retrodeck} %F
+      Categories=Game;Emulator;
+    '';
+    ".local/share/applications/net.retrodeck.retrodeck.Configurator.desktop".text = ''
+      [Desktop Entry]
+      Type=Application
+      Name=RetroDECK Configurator
+      Icon=net.retrodeck.retrodeck.configurator
+      Exec=${lib.getExe retrodeck} --configurator
+      Categories=Game;Emulator;
+    '';
+  };
 
   nvimmodule = {
     enable = true;
