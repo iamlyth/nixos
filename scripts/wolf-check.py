@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Read-only desktop preflight; run as the desktop user, not via sudo."""
 import os
 import re

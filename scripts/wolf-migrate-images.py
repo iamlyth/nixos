@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Declaratively pin runner images in Wolf's writable config.
 
 Usage: wolf-migrate-images.py <seed.toml> <config.toml>
