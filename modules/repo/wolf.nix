@@ -12,14 +12,11 @@ let
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";
-  # Two chains. The early one sits in the mangle table, which is evaluated
-  # before every filter chain: Tailscale's ts-input accepts all tailnet traffic
-  # and re-inserts itself first in filter INPUT whenever it restarts, so the
-  # order of filter chains cannot be relied on. The filter chain then admits
-  # the TV ahead of nixos-fw and drops the rest as a second line. The firewall
-  # flushes and re-runs both on every reload; stop removes them.
+  # The TV is admitted ahead of nixos-fw and every other ordinary-network
+  # source is dropped. The Tailscale network is not restricted: this host
+  # already trusts it, and Tailscale's own chain accepts it first regardless.
+  # The firewall flushes and re-runs this on every reload; stop removes it.
   chain = "WOLF_STREAM";
-  early = "WOLF_EARLY";
   stream = proto: ports: ''
     ip46tables -w -A ${chain} ! -i lo -p ${proto} -m multiport --dports ${ports} -j DROP
     iptables -w -A ${chain} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg cfg.client} -p ${proto} -m multiport --dports ${ports} -j ACCEPT
@@ -74,14 +71,6 @@ in {
       cp ${./wolf/85-wolf.rules} $out/lib/udev/rules.d/85-wolf.rules
     '') ];
     networking.firewall.extraCommands = ''
-      ip46tables -w -t mangle -N ${early} 2>/dev/null || true
-      ip46tables -w -t mangle -F ${early}
-      ip46tables -w -t mangle -A ${early} -i lo -j RETURN
-      iptables -w -t mangle -A ${early} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg cfg.client} -j RETURN
-      ip46tables -w -t mangle -A ${early} -p tcp -m multiport --dports ${tcp} -j DROP
-      ip46tables -w -t mangle -A ${early} -p udp -m multiport --dports ${udp} -j DROP
-      ip46tables -w -t mangle -C INPUT -j ${early} 2>/dev/null || ip46tables -w -t mangle -I INPUT 1 -j ${early}
-
       ip46tables -w -N ${chain} 2>/dev/null || true
       ip46tables -w -F ${chain}
       ${stream "tcp" tcp}
@@ -89,9 +78,6 @@ in {
       ip46tables -w -C INPUT -j ${chain} 2>/dev/null || ip46tables -w -I INPUT 1 -j ${chain}
     '';
     networking.firewall.extraStopCommands = ''
-      ip46tables -w -t mangle -D INPUT -j ${early} 2>/dev/null || true
-      ip46tables -w -t mangle -F ${early} 2>/dev/null || true
-      ip46tables -w -t mangle -X ${early} 2>/dev/null || true
       ip46tables -w -D INPUT -j ${chain} 2>/dev/null || true
       ip46tables -w -F ${chain} 2>/dev/null || true
       ip46tables -w -X ${chain} 2>/dev/null || true
@@ -141,7 +127,7 @@ in {
     } ];
 
     systemd.services.wolf-den = lib.mkMerge [ (service "wolf-den" den) {
-      description = "Wolf Den (local administration only)";
+      description = "Wolf Den (administration from the desktop and Tailscale)";
       wants = [ "wolf.service" ];
       after = [ "wolf.service" ];
       partOf = [ "wolf.service" ];
@@ -153,11 +139,14 @@ in {
       serviceConfig.ExecStartPre = [
         "${pkgs.python3}/bin/python3 ${../../scripts/wolf-check.py} --den"
       ];
-      # Bind Kestrel to host loopback, not a Docker-published port accessible
-      # from the Steam bridge. Den's bundled Moonlight Web uses 127.0.0.1:8088.
+      # Listen on every interface. The firewall, not the bind address, keeps
+      # Den from the ordinary network and from Wolf's game containers; it is
+      # reachable from the desktop itself and from this host's trusted Tailscale
+      # network and has no login of its own. Den's bundled Moonlight Web uses
+      # 127.0.0.1:8088.
       script = ''
         exec docker run --rm --name wolf-den --cidfile=/run/wolf-den/cid --network host \
-          -e ASPNETCORE_URLS=http://127.0.0.1:48080 -e 'WOLF_AllowedHosts=127.0.0.1;localhost' \
+          -e ASPNETCORE_URLS=http://0.0.0.0:48080 \
           -e WOLF_SOCKET_PATH=${socket} -v /run/wolf-api:/run/wolf-api:ro \
           -e XDG_DATA_HOME=/app -v /var/lib/wolf-den/data:/app/wolf-den \
           -v /var/lib/wolf-den/aspnet:/home/ubuntu/.aspnet ${den}

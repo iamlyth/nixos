@@ -24,19 +24,17 @@ sudo nixos-rebuild test --flake .#desktopOS
 systemctl status --no-pager wolf wolf-den
 sudo journalctl -b -u wolf -u wolf-den --no-pager -n 80
 sudo ss -lntup | grep -E ':(47984|47989|47999|48010|48100|48200|48080|8088)\b'
-sudo iptables -t mangle -S INPUT | head -3
-sudo ip6tables -t mangle -S INPUT | head -3
+sudo iptables -S INPUT | head -5
 sudo iptables -S WOLF_STREAM
-sudo iptables -S ts-input
 curl -fsS http://127.0.0.1:48080/clients/pairing -o /dev/null
 sudo curl -fsS --unix-socket /run/wolf-api/wolf.sock http://localhost/api/v1/profiles -o /dev/null
 ```
 
-Only loopback and the configured TV IPv4 on `enp191s0` are intended for Wolf TCP 47984/47989/48010 and UDP 47999/48100/48200.[1] No router, proxy or extra discovery changes. `WOLF_EARLY` must be the first jump in the mangle table's INPUT list for both address families. Tailscale's `ts-input` chain accepts everything arriving over the Tailscale network and puts itself first in the ordinary filter list whenever it restarts, so that list's order is not a safeguard; the mangle chain runs ahead of it, which is what keeps the stream ports closed to the Tailscale network. `WOLF_STREAM` only admits the TV ahead of the rest of the firewall. Den's own service refuses to start if 48080 or 8088 is already taken. A separate VLAN policy can still block the TV. Do not widen the allowlist to debug discovery; from a tailnet peer the stream ports must stay unreachable. Verify port 48080 is **only** on 127.0.0.1; from a different LAN device `curl --connect-timeout 3 http://10.23.40.10:48080/` must fail. If isolation fails stop the services and roll back.
+Loopback, the configured TV IPv4 on `enp191s0` and every device on the Tailscale network can reach Wolf TCP 47984/47989/48010 and UDP 47999/48100/48200.[1] The rest of the ordinary network cannot: `WOLF_STREAM` admits the TV ahead of the rest of the firewall and drops every other source. Tailscale is not restricted because this host already trusts that network, and Tailscale's own chain accepts its traffic before `WOLF_STREAM` is consulted. No router, proxy or extra discovery changes. Den's own service refuses to start if 48080 or 8088 is already taken. A separate VLAN policy can still block the TV; do not widen the rule to debug discovery. Den listens on every interface, and the firewall keeps it from the ordinary network and from Wolf's game containers, so it answers from the desktop itself and from the Tailscale network only. From a different LAN device `curl --connect-timeout 3 http://10.23.40.10:48080/` must still fail.
 
 ## Pair and play
 
-1. On the desktop open [Wolf Den → Clients → Pairing Requests](http://127.0.0.1:48080/clients/pairing). Den has no separate login here. Every local process that can use it is effectively trusted with host administration; don't publish it. From another trusted machine use `ssh -N -L 127.0.0.1:48080:127.0.0.1:48080 -p 55 <desktop-user>@10.23.40.10` and the same URL.[2][3]
+1. Open Wolf Den's pairing page on the desktop at http://127.0.0.1:48080/clients/pairing, or from a device on your Tailscale network at the desktop's Tailscale address on the same port (`tailscale ip -4` run on the desktop prints that address). Under Clients, choose Pairing Requests.[3] Den has no login: every process on the desktop and every device on your Tailscale network can administer Wolf, so do not publish it further.[2]
 2. Add `10.23.40.10` manually in Apple TV Moonlight. Confirm the request is from `10.23.30.10` and enter the displayed PIN **only in Den**. Start **Wolf UI → TV → Steam**. Choose **Start Co-op** instead of **Start** for a shared game. Optionally set a lobby PIN. Use the separate Steam account; approve its QR sign-in in the Steam mobile app or type credentials inside the streamed client, never in chat.[5][6]
 3. On GNOME open Moonlight Qt, add `127.0.0.1` and pair that client separately. Launch **Wolf UI** and select the existing Steam lobby below the profiles, then **Join**. Do not start a second Steam instance in the same profile. Use one controller per client and a local-multiplayer game. Test both player assignments. Return to Wolf UI with **Start + Up + RB** or **Ctrl+Alt+Shift+W**. Disconnecting is not the same as stopping the game; stop the lobby before maintenance.[4][7]
 
