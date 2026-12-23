@@ -1,0 +1,106 @@
+# Wolf on desktopOS
+
+## Before touching the running desktop
+
+Use a separate checkout/worktree so local edits cannot get swept into this test. Run as the GNOME user from the repo root. Don't reset a dirty or divergent checkout. Don't change `flake.lock`.
+
+```sh
+python3 scripts/wolf-check.py
+ip route get 10.23.30.10
+sudo nixos-rebuild list-generations
+readlink -f /run/current-system
+nix build --no-link --no-write-lock-file .#nixosConfigurations.desktopOS.config.system.build.toplevel
+sudo nixos-rebuild dry-activate --flake .#desktopOS
+```
+
+Check the **running** kernel/Mesa, `amdgpu` node, free space on `/var/lib`, Steam roots, RetroDECK, Sunshine and active games. The script does not start or stop anything; checking library paths can awaken an automount. The route must use the configured wired NIC. Stop here if another service owns a port, the existing Docker setup would be changed, or unrelated units, drivers, networking, display manager, mounts or Home Manager would change unexpectedly. Never switch during a game. Record the current generation number and absolute `/run/current-system` target, and keep both (no garbage collection). Check the running system matches the current boot generation before proceeding.
+
+This enables rootful Docker (bridge, forwarding and packet-filter changes), reloads firewall and udev rules, loads uinput/uhid, adds Moonlight Qt and VA tools, and starts containers. No login, GPU reset or reboot is intended. Docker downloads images on first start. A **test** still changes live services, creates data and can affect USB devices or networking; it does not change the boot default. Use the local terminal. Only after reviewing the dry activation, in the same shell:
+
+```sh
+known_good=$(readlink -f /run/current-system)
+printf 'Rollback target: %s\n' "$known_good"
+sudo nixos-rebuild test --flake .#desktopOS
+systemctl status --no-pager wolf wolf-den
+sudo journalctl -b -u wolf -u wolf-den --no-pager -n 80
+sudo ss -lntup | grep -E ':(47984|47989|47999|48010|48100|48200|48080|8088)\b'
+sudo iptables -S INPUT | head -5
+sudo ip6tables -S INPUT | head -5
+sudo iptables -S WOLF_STREAM
+curl -fsS http://127.0.0.1:48080/clients/pairing -o /dev/null
+sudo curl -fsS --unix-socket /run/wolf-api/wolf.sock http://localhost/api/v1/profiles -o /dev/null
+```
+
+Only loopback and the configured TV IPv4 on `enp191s0` are intended for Wolf TCP 47984/47989/48010 and UDP 47999/48100/48200.[1] No router, proxy or extra discovery changes. `WOLF_STREAM` must be the first jump in INPUT so Tailscale's earlier chain and the trusted `tailscale0` interface cannot bypass it; Den's own service refuses to start if 48080 or 8088 is already taken. A separate VLAN policy can still block the TV. Do not widen the allowlist to debug discovery; from a tailnet peer the stream ports must stay unreachable. Verify port 48080 is **only** on 127.0.0.1; from a different LAN device `curl --connect-timeout 3 http://10.23.40.10:48080/` must fail. If isolation fails stop the services and roll back.
+
+## Pair and play
+
+1. On the desktop open [Wolf Den → Clients → Pairing Requests](http://127.0.0.1:48080/clients/pairing). Den has no separate login here. Every local process that can use it is effectively trusted with host administration; don't publish it. From another trusted machine use `ssh -N -L 127.0.0.1:48080:127.0.0.1:48080 -p 55 <desktop-user>@10.23.40.10` and the same URL.[2][3]
+2. Add `10.23.40.10` manually in Apple TV Moonlight. Confirm the request is from `10.23.30.10` and enter the displayed PIN **only in Den**. Start **Wolf UI → TV → Steam**. Choose **Start Co-op** instead of **Start** for a shared game. Optionally set a lobby PIN. Use the separate Steam account; approve its QR sign-in in the Steam mobile app or type credentials inside the streamed client, never in chat.[5][6]
+3. On GNOME open Moonlight Qt, add `127.0.0.1` and pair that client separately. Launch **Wolf UI** and select the existing Steam lobby below the profiles, then **Join**. Do not start a second Steam instance in the same profile. Use one controller per client and a local-multiplayer game. Test both player assignments. Return to Wolf UI with **Start + Up + RB** or **Ctrl+Alt+Shift+W**. Disconnecting is not the same as stopping the game; stop the lobby before maintenance.[4][7]
+
+**Den compatibility:** Use Den for pairing and inspection first. Do not edit the live TV profile or import default applications until a disposable profile edit has survived a restart. Wolf v2026.12 expects `video_producer_buffer_caps` in API app objects; the pinned Den app form omits it and its binding removes a profile before re-adding it.[18][19][20] This is a source-level risk, not a reproduced runtime failure. Use the stopped-service TOML procedure below for app edits.
+
+## Trust boundary and data
+
+Wolf, not GNOME, creates the display and PulseAudio sink. The broker has Docker socket, udev and device access. Treat it and Wolf UI's management socket as privileged, **not** a VM security boundary. The gaming runner has no Docker/API socket, host login directory, physical inputs, desktop sound socket, X11 socket or GNOME Wayland mount. It uses a private IPC namespace and shares GPU compute, memory and video hardware.[8][10] Steam uses Sway inside its own session and starts Big Picture. A game exit should return to the virtual session or terminate it. Never add a host desktop runner, external Pulse server, host runtime, X11, PipeWire or physical device mount in Den.[9][11]
+
+- `/var/lib/wolf/cfg` contains writable config, cert and private key. The template is seeded once; pairing and Den changes are not replaced by rebuilds. Socket directories under `/run/wolf-api` and `/run/wolf-stream` are temporary.
+- `/var/lib/wolf/profile-data/tv/WolfSteam` is the container home. This pinned launcher uses `profile-data/<profile id>/<runner name>`, **not** the docs' example spelling.[5][8] Steam lives under `.local/share/Steam`; login, manifests, prefixes, shader caches and saves are separate. Den's data and ASP.NET keys use `/var/lib/wolf-den`. Protect backups like credentials.[12] Den uses the local application data directory, explicitly set to `/app` for its database.[13]
+- No game library mount. A writable `steamapps` risks simultaneous updates, manifest, prefix and save conflicts. A read-only `common/<game>` bind still changes underneath a running game when the desktop updates it. A writable overlay needs a stable lower snapshot and space for copied-up files. The declared root is ext4; don't assume copy-on-write clones or snapshot support, especially on CIFS. Prefer an **offline independent copy** of a selected title's `common/<game>` only, after both clients exit and space is approved. Allow roughly the selected game size again plus updates, shaders and prefixes. Let the Wolf account discover/verify files in its own library; dependency, platform or build differences can download additional data. Never hardlink files or copy client state. No import is automatic.
+- Steam Cloud only syncs the title's configured files when enabled for that account and game; check the title's Cloud status before exiting. Separate accounts do not inherit each other's saves. Back up non-Cloud saves, including native game folders or Proton `compatdata` paths, separately. Family sharing applies only to eligible titles; simultaneous independent runs generally need a copy per player. One shared lobby is one game process.[14]
+- **RetroDECK is not enabled.** A host Flatpak override is not a container runtime. Verify its installed files, runtime/extensions, content locations and writable save paths first. Do not give Wolf the desktop session bus, Flatpak home, host display or all of `gamestore` to start the local Flatpak. No additional emulators, BIOS or games are provisioned.
+
+## Acceptance checks before switching
+
+```sh
+sudo journalctl -fu wolf -u wolf-den
+# In a second terminal during a real stream:
+sudo docker ps --format '{{.Names}} {{.Image}}'
+sudo docker exec wolf sh -c 'echo "$WOLF_RENDER_NODE $WOLF_ENCODER_NODE $PULSE_SERVER"'
+sudo journalctl -b -u wolf --no-pager | grep -Ei 'render|encoder|vaapi|vah26|software|pulse'
+python3 scripts/wolf-check.py --inputs
+```
+
+Use `vainfo --display drm --device <reported-node>` for capabilities, not proof of usage. Check for `Using h264 encoder: va` or HEVC/AV1 VA selection and nonzero VCN encode activity during motion. The seed omits software encoders. Use `sudo docker inspect --format '{{json .Mounts}} {{json .HostConfig.Devices}}' <runner-name>` for the live `WolfSteam_…` container. Expect only the private home, fake udev, Wolf's display/audio sockets and GPU/session devices. Verify no desktop sound reaches a silent stream and streamed sound does not play on GNOME unless intentionally playing through local Moonlight. Test closing Steam normally, disconnecting, reconnecting and (with no unsaved progress) terminating just the disposable game runner. A personal desktop frame is a failure.
+
+With an Apple TV pad active and **local Moonlight closed**, run the input check as the unprivileged desktop user. Check GNOME cursor/typing and local Steam controller settings while using remote input. Verify the physical pad still works locally. The upstream rule alone allows group `input`; the early desktop rule strips ACL access, sets seat9 and locks permissions to root before later rules. Host enumeration is not proof of read access. Also check for a second remapped device from the root InputPlumber service. Test a different local Steam title and the TV game simultaneously, then test the shared lobby. Local physical pads remain visible to local Steam; close its controller test or competing game when deliberately forwarding that pad via Moonlight.[15][16][17]
+
+With no running games, verify persistence *after pairing*, then reopen Den and both clients without re-pairing:
+
+```sh
+sudo sha256sum /var/lib/wolf/cfg/{config.toml,cert.pem}
+sudo systemctl restart wolf.service
+systemctl is-active wolf wolf-den
+sudo sha256sum /var/lib/wolf/cfg/{config.toml,cert.pem}
+```
+
+If all checks pass, persist with `sudo nixos-rebuild switch --flake .#desktopOS`. Keep this revision in the checkout used for future rebuilds. Do not switch from a different branch accidentally.
+
+## Rollback and updates
+
+- From the same test shell: `sudo systemctl stop wolf-den wolf` then `sudo "$known_good/bin/switch-to-configuration" test`. Do not reboot. After a permanent switch, if the immediately previous generation was the recorded good one use `sudo nixos-rebuild switch --rollback`; otherwise select the recorded generation with `sudo nix-env -p /nix/var/nix/profiles/system --switch-generation NUMBER` then `sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch`. Recheck GNOME, networking and services. This preserves images and writable state; it does not undo data migrations. Never prune Docker or remove game directories for a rollback.
+- Before maintenance, end all lobbies and stop both services. Back up `/var/lib/wolf` and `/var/lib/wolf-den` to private storage with sufficient space. For example, `sudo cp -a --reflink=auto /var/lib/wolf /var/lib/wolf-den /path/to/empty-private-backup/` with an existing destination. Check the pinned Wolf release schema, udev rules and Den/UI API compatibility before changing digests. Resolve each reviewed tag via `sudo docker buildx imagetools inspect ghcr.io/games-on-whales/wolf:stable` (likewise `wolf-den:stable`, `wolf-ui:main`, `steam:fedora`, `pulseaudio:fedora`) and use its manifest digest. Change only `modules/repo/wolf.nix` and `modules/repo/wolf/seed.toml`, then rebuild/test as above. On the next Wolf start `scripts/wolf-migrate-images.py` repins just the seeded Wolf UI and Steam entries in `config.toml` (same profile, title and image repository), keeping a `config.toml.prev`; identity, paired clients and Den edits stay untouched. Never copy the seed over runtime state or hand-edit the live file. Restore matching state from backup if rolling back a schema migration.
+
+## Sources
+
+[1] https://games-on-whales.github.io/wolf/stable/user/quickstart.html
+[2] https://github.com/games-on-whales/wolf-den
+[3] https://github.com/games-on-whales/wolf-den/blob/3bf48add9a14779414367615b0140a8c6704a2cb/WolfLeash/Components/Layout/MainLayout.razor
+[4] https://games-on-whales.github.io/wolf/stable/user/wolf-ui.html
+[5] https://github.com/games-on-whales/wolf-ui/blob/c54256fc40abd51a97a4da4c9790ba6979a60a7d/src/Scenes/Main/Body/Apps/App.cs
+[6] https://github.com/games-on-whales/wolf-ui/blob/c54256fc40abd51a97a4da4c9790ba6979a60a7d/src/Scenes/Main/Body/Apps/App.tscn
+[7] https://github.com/games-on-whales/wolf-ui/blob/c54256fc40abd51a97a4da4c9790ba6979a60a7d/src/Scenes/Main/Body/Lobby/Lobby.tscn
+[8] https://games-on-whales.github.io/wolf/stable/user/configuration.html
+[9] https://github.com/games-on-whales/wolf/blob/v2026.12/src/moonlight-server/state/default/config.v7.toml
+[10] https://github.com/games-on-whales/wolf/blob/v2026.12/src/moonlight-server/sessions/common.cpp
+[11] https://github.com/games-on-whales/gow/blob/edf2fd0634a7d65ec595c82fafdff4e7e4051997/apps/steam/build-fedora/scripts/startup.sh
+[12] https://github.com/games-on-whales/gow/blob/edf2fd0634a7d65ec595c82fafdff4e7e4051997/apps/steam/build-fedora/scripts/system-services.sh
+[13] https://github.com/games-on-whales/wolf-den/blob/3bf48add9a14779414367615b0140a8c6704a2cb/WolfLeash/Database/WolfLeashDbContext.cs
+[14] https://partner.steamgames.com/doc/features/cloud
+[15] https://games-on-whales.github.io/wolf/stable/user/troubleshooting.html
+[16] https://github.com/games-on-whales/wolf/blob/v2026.12/85-wolf.rules
+[17] https://github.com/ShadowBlip/InputPlumber/blob/v0.86.0/src/input/manager.rs
+[18] https://github.com/games-on-whales/wolf/blob/1794ab4444981d4e03f71ab729f3a1d2cafcdf4b/src/moonlight-server/events/reflectors.hpp
+[19] https://github.com/games-on-whales/wolf-den/blob/3bf48add9a14779414367615b0140a8c6704a2cb/WolfLeash/Components/Pages/Apps/SubComponent/AppForm.razor
+[20] https://github.com/games-on-whales/GamesOnWhales.Wolf.Net.Bindings/blob/e1695aa0ecbf07bd8634dc4541e0967ab608c8f9/GamesOnWhales.Wolf.Net.Bindings/WolfApi.ProfileHelpers.cs

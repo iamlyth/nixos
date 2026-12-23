@@ -22,6 +22,7 @@
     ../modules/gnome-portals.nix
     ../modules/ssh.nix
     ../modules/ai.nix
+    ../modules/repo/wolf.nix
     (modulesPath + "/installer/scan/not-detected.nix")
   ];
 
@@ -232,6 +233,11 @@
   };
 
   # gaming
+  wolfmodule = {
+    enable = true;
+    client = "10.23.30.10";
+    interface = "enp191s0";
+  };
   programs.steam = {
     enable = true;
     gamescopeSession.enable = true;
