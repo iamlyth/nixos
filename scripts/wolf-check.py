@@ -48,9 +48,12 @@ def libraries():
         for line in conf.read_text(errors='replace').splitlines():
             if line.partition('=')[0].lower() in ('rdhome', 'roms_folder', 'bios_folder', 'saves_folder'):
                 print(line)
-    for p in (home/'retrodeck', Path('/run/media/gamestore')):
-        if p.is_dir():
-            print('Candidate only:', p.resolve())
+    # Report without touching the share: looking at an automount point mounts it.
+    print('RetroDECK home candidate:', home/'retrodeck' if (home/'retrodeck').is_dir() else 'not found')
+    share = '/run/media/gamestore'
+    mounted = share in query('findmnt', '-rn', '-o', 'TARGET').splitlines()
+    print('Network share candidate:', share,
+          'already mounted' if mounted else 'not mounted (not probed, since probing would mount it)')
 
 
 def node_name(sysfs: Path) -> str:

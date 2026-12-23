@@ -91,6 +91,9 @@ in {
       requires = [ "firewall.service" ];
       after = [ "systemd-udevd.service" ];
       preStart = ''
+        # systemd-modules-load reads boot.kernelModules at boot only; load the
+        # two nodes Wolf needs now so a first activation does not need a reboot.
+        for module in uinput uhid; do ${pkgs.kmod}/bin/modprobe -q "$module" || true; done
         test -c /dev/uinput && test -c /dev/uhid || { echo 'Missing uinput or uhid' >&2; exit 1; }
         test -f /etc/udev/rules.d/71-wolf-desktop.rules
         test -f /etc/udev/rules.d/85-wolf.rules
