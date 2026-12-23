@@ -12,10 +12,14 @@ let
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";
-  # Own chain at the top of INPUT: early ACCEPTs (Tailscale's ts-input) and
-  # trusted interfaces (tailscale0) must not bypass the restriction. The
-  # firewall flushes and re-runs this on every reload; stop removes it.
+  # Two chains. The early one sits in the mangle table, which is evaluated
+  # before every filter chain: Tailscale's ts-input accepts all tailnet traffic
+  # and re-inserts itself first in filter INPUT whenever it restarts, so the
+  # order of filter chains cannot be relied on. The filter chain then admits
+  # the TV ahead of nixos-fw and drops the rest as a second line. The firewall
+  # flushes and re-runs both on every reload; stop removes them.
   chain = "WOLF_STREAM";
+  early = "WOLF_EARLY";
   stream = proto: ports: ''
     ip46tables -w -A ${chain} ! -i lo -p ${proto} -m multiport --dports ${ports} -j DROP
     iptables -w -A ${chain} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg cfg.client} -p ${proto} -m multiport --dports ${ports} -j ACCEPT
@@ -70,6 +74,14 @@ in {
       cp ${./wolf/85-wolf.rules} $out/lib/udev/rules.d/85-wolf.rules
     '') ];
     networking.firewall.extraCommands = ''
+      ip46tables -w -t mangle -N ${early} 2>/dev/null || true
+      ip46tables -w -t mangle -F ${early}
+      ip46tables -w -t mangle -A ${early} -i lo -j RETURN
+      iptables -w -t mangle -A ${early} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg cfg.client} -j RETURN
+      ip46tables -w -t mangle -A ${early} -p tcp -m multiport --dports ${tcp} -j DROP
+      ip46tables -w -t mangle -A ${early} -p udp -m multiport --dports ${udp} -j DROP
+      ip46tables -w -t mangle -C INPUT -j ${early} 2>/dev/null || ip46tables -w -t mangle -I INPUT 1 -j ${early}
+
       ip46tables -w -N ${chain} 2>/dev/null || true
       ip46tables -w -F ${chain}
       ${stream "tcp" tcp}
@@ -77,6 +89,9 @@ in {
       ip46tables -w -C INPUT -j ${chain} 2>/dev/null || ip46tables -w -I INPUT 1 -j ${chain}
     '';
     networking.firewall.extraStopCommands = ''
+      ip46tables -w -t mangle -D INPUT -j ${early} 2>/dev/null || true
+      ip46tables -w -t mangle -F ${early} 2>/dev/null || true
+      ip46tables -w -t mangle -X ${early} 2>/dev/null || true
       ip46tables -w -D INPUT -j ${chain} 2>/dev/null || true
       ip46tables -w -F ${chain} 2>/dev/null || true
       ip46tables -w -X ${chain} 2>/dev/null || true

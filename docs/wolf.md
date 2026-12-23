@@ -24,14 +24,15 @@ sudo nixos-rebuild test --flake .#desktopOS
 systemctl status --no-pager wolf wolf-den
 sudo journalctl -b -u wolf -u wolf-den --no-pager -n 80
 sudo ss -lntup | grep -E ':(47984|47989|47999|48010|48100|48200|48080|8088)\b'
-sudo iptables -S INPUT | head -5
-sudo ip6tables -S INPUT | head -5
+sudo iptables -t mangle -S INPUT | head -3
+sudo ip6tables -t mangle -S INPUT | head -3
 sudo iptables -S WOLF_STREAM
+sudo iptables -S ts-input
 curl -fsS http://127.0.0.1:48080/clients/pairing -o /dev/null
 sudo curl -fsS --unix-socket /run/wolf-api/wolf.sock http://localhost/api/v1/profiles -o /dev/null
 ```
 
-Only loopback and the configured TV IPv4 on `enp191s0` are intended for Wolf TCP 47984/47989/48010 and UDP 47999/48100/48200.[1] No router, proxy or extra discovery changes. `WOLF_STREAM` must be the first jump in INPUT so Tailscale's earlier chain and the trusted `tailscale0` interface cannot bypass it; Den's own service refuses to start if 48080 or 8088 is already taken. A separate VLAN policy can still block the TV. Do not widen the allowlist to debug discovery; from a tailnet peer the stream ports must stay unreachable. Verify port 48080 is **only** on 127.0.0.1; from a different LAN device `curl --connect-timeout 3 http://10.23.40.10:48080/` must fail. If isolation fails stop the services and roll back.
+Only loopback and the configured TV IPv4 on `enp191s0` are intended for Wolf TCP 47984/47989/48010 and UDP 47999/48100/48200.[1] No router, proxy or extra discovery changes. `WOLF_EARLY` must be the first jump in the mangle table's INPUT list for both address families. Tailscale's `ts-input` chain accepts everything arriving over the Tailscale network and puts itself first in the ordinary filter list whenever it restarts, so that list's order is not a safeguard; the mangle chain runs ahead of it, which is what keeps the stream ports closed to the Tailscale network. `WOLF_STREAM` only admits the TV ahead of the rest of the firewall. Den's own service refuses to start if 48080 or 8088 is already taken. A separate VLAN policy can still block the TV. Do not widen the allowlist to debug discovery; from a tailnet peer the stream ports must stay unreachable. Verify port 48080 is **only** on 127.0.0.1; from a different LAN device `curl --connect-timeout 3 http://10.23.40.10:48080/` must fail. If isolation fails stop the services and roll back.
 
 ## Pair and play
 
