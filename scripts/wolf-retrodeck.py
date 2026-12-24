@@ -2,6 +2,8 @@
 """Manage one TV app while the Wolf broker is stopped. Never reseed config.toml."""
 import json
 import os
+import stat
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -10,10 +12,10 @@ from pathlib import Path
 import tomlkit
 
 
-def bind(source, target=None):
+def bind(source, target=None, *, writable=False):
     # Unlike -v, Docker API Mounts won't create missing paths in the user's home.
     return {'Type': 'bind', 'Source': str(source), 'Target': target or str(source),
-            'ReadOnly': True, 'BindOptions': {'NonRecursive': True}}
+            'ReadOnly': not writable, 'BindOptions': {'NonRecursive': True}}
 
 
 def retrodeck_seccomp(source):
@@ -47,7 +49,105 @@ def sysfs_masks(cpus):
     return masks
 
 
-def application(template, library, seccomp):
+WRITABLE = ['saves', 'bios/xbox_hdd.qcow2']
+
+
+def pin_root(path):
+    root = Path(path)
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or root.resolve() != root
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077
+            or any((root / Path(name).name).is_symlink() for name in WRITABLE)):
+        sys.exit(f'wolf-retrodeck: unsafe pin directory: {root}')
+    return root
+
+
+def mounted(path):
+    # Path.is_mount() misses same-filesystem binds, including file mounts.
+    status = subprocess.run(['mountpoint', '-q', '--nofollow', path]).returncode
+    if status not in (0, 32):
+        sys.exit(f'wolf-retrodeck: cannot check mountpoint: {path}')
+    return status == 0
+
+
+def pin(source, dest, directory):
+    # Docker opens Source at session launch. Bind the checked inode now, never
+    # re-resolving a path that the desktop user can replace in the meantime.
+    if not source.is_absolute() or '..' in source.parts:
+        sys.exit(f'wolf-retrodeck: unsafe source: {source}')
+    flags = os.O_PATH | os.O_NOFOLLOW
+    fd = os.open('/', flags | os.O_DIRECTORY)
+    try:
+        for i, part in enumerate(source.parts[1:], 1):
+            parent = fd
+            want_dir = directory or i < len(source.parts) - 1
+            fd = os.open(part, flags | (os.O_DIRECTORY if want_dir else 0), dir_fd=parent)
+            os.close(parent)
+        if not directory and not stat.S_ISREG(os.fstat(fd).st_mode):
+            sys.exit(f'wolf-retrodeck: invalid disk: {source}')
+        if not dest.exists():
+            if directory:
+                dest.mkdir(mode=0o700)
+            else:
+                dest.touch(mode=0o600, exist_ok=False)
+        if not mounted(dest):
+            if dest.lstat().st_uid != os.geteuid():
+                sys.exit(f'wolf-retrodeck: unsafe mountpoint: {dest}')
+            subprocess.run(['mount', '--no-canonicalize', '--bind', f'/proc/self/fd/{fd}', dest],
+                           pass_fds=(fd,), check=True)
+        if not os.path.samefile(fd, dest):
+            sys.exit(f'wolf-retrodeck: incorrect bind: {dest}')
+    finally:
+        os.close(fd)
+    return dest
+
+
+def unpin(root):
+    # Leave the empty, private placeholders alone; never delete mounted data.
+    for name in WRITABLE:
+        dest = root / Path(name).name
+        if dest.exists() and mounted(dest):
+            subprocess.run(['umount', '--no-canonicalize', '--internal-only', dest], check=True)
+
+
+def profile_mounts(library, tv, pins):
+    # Mount over the initialized TV profile. Don't let Docker create root-owned
+    # parent directories or let first-time setup populate the desktop saves.
+    ready = tv.parent / '.var/app/net.retrodeck.retrodeck/config/retrodeck/.lock'
+    if not ready.is_file() or not (tv / 'bios').is_dir() or not (tv / 'saves').is_dir():
+        print('wolf-retrodeck: finish TV setup, then restart Wolf to enable profile sharing')
+        return []
+    # xemu stores progress on the writable virtual disk, not just in saves/.
+    shared = ['ES-DE/themes', 'bios/mcpx_1.0.bin', 'bios/Complex.bin']
+    writable = WRITABLE if pins else []
+    mounts = []
+    for name in shared + writable:
+        source, target = library / name, tv / name
+        directory = name in ('saves', 'ES-DE/themes')
+        if name in ('bios/mcpx_1.0.bin', 'bios/Complex.bin') and not source.exists():
+            # Some libraries group firmware by system. Never choose between dumps.
+            candidates = [p for p in source.parent.rglob(source.name, case_sensitive=False)
+                          if not p.is_symlink() and p.is_file()]
+            if len(candidates) != 1:
+                print(f'wolf-retrodeck: {len(candidates)} candidates for {name}; keeping TV version')
+                continue
+            source = candidates[0]
+        if not source.exists() and not source.is_symlink() and name != 'saves':
+            if name in writable and (target.exists() or target.is_symlink()):
+                sys.exit('wolf-retrodeck: refusing to pair shared saves with a private Xbox disk')
+            print(f'wolf-retrodeck: desktop {name} missing; keeping TV version')
+            continue
+        if source.resolve() != source or target.resolve() != target:
+            sys.exit(f'wolf-retrodeck: refusing redirected profile mount: {name}')
+        if name in writable:
+            source = pin(source, pins / source.name, directory)
+        elif not (source.is_dir() if directory else source.is_file()):
+            sys.exit(f'wolf-retrodeck: missing or invalid desktop {name}')
+        mounts.append(bind(source, '/home/retro/retrodeck/' + name, writable=name in writable))
+    return mounts
+
+
+def application(template, library, seccomp, tv, pins):
     app = tomllib.loads(template.read_text())
     runner = app['runner']
     create = json.loads(runner['base_create_json'])
@@ -67,7 +167,7 @@ def application(template, library, seccomp):
         if not source.is_dir() or source.resolve() != source:
             sys.exit(f'wolf-retrodeck: missing directory or symlink: {source}')
         mounts.append(bind(source, '/mnt/' + target))
-    host['Mounts'] = mounts
+    host['Mounts'] = mounts + profile_mounts(library, tv, pins)
     runner['base_create_json'] = json.dumps(create, separators=(',', ':'))
     return app
 
@@ -125,9 +225,16 @@ def update(config, desired):
 
 if __name__ == '__main__':
     match sys.argv[1:]:
-        case ['add', path, template, library, seccomp]:
-            update(Path(path), application(Path(template), Path(library), Path(seccomp)))
+        case ['add', path, template, library, seccomp, *flags] if not flags or (
+                len(flags) == 2 and flags[0] == '--share-saves'):
+            config = Path(path)
+            tv = config.parent.parent / 'profile-data/tv/WolfRetroDECK/retrodeck'
+            pins = pin_root(flags[1]) if flags else None
+            update(config, application(Path(template), Path(library), Path(seccomp), tv, pins))
         case ['remove', path]:
             update(Path(path), None)
+        case ['unpin', path]:
+            unpin(pin_root(path))
         case _:
-            sys.exit('usage: wolf-retrodeck.py add CONFIG TEMPLATE LIBRARY SECCOMP | remove CONFIG')
+            sys.exit('usage: wolf-retrodeck.py add CONFIG TEMPLATE LIBRARY SECCOMP '
+                     '[--share-saves PIN_DIR] | remove CONFIG | unpin PIN_DIR')

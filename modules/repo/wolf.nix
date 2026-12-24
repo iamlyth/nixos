@@ -16,10 +16,12 @@ let
   dockerSeccomp = pkgs.runCommandLocal "wolf-docker-default-seccomp.json" {} ''
     cp ${docker.moby-src}/vendor/github.com/moby/profiles/seccomp/default.json "$out"
   '';
-  retroApp = action: lib.escapeShellArgs ([
-    "${retroPython}/bin/python3" ../../scripts/wolf-retrodeck.py action
-    "/var/lib/wolf/cfg/config.toml"
-  ] ++ lib.optionals (action == "add") [ retrodeck cfg.desktopRetrodeck dockerSeccomp ]);
+  retroPins = "/run/wolf-retrodeck";
+  retroCmd = [ "${retroPython}/bin/python3" ../../scripts/wolf-retrodeck.py ];
+  retroApp = action: lib.escapeShellArgs (retroCmd ++ [ action "/var/lib/wolf/cfg/config.toml" ]
+    ++ lib.optionals (action == "add") [ retrodeck cfg.desktopRetrodeck dockerSeccomp ]
+    ++ lib.optionals (action == "add" && cfg.shareRetrodeckSaves) [ "--share-saves" retroPins ]);
+  unpin = lib.escapeShellArgs (retroCmd ++ [ "unpin" retroPins ]);
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";
@@ -95,6 +97,8 @@ in {
       example = "/home/alice/.local/share/Steam/steamapps";
       description = "Desktop Steam library (its steamapps folder) lent to the streamed Steam read-only";
     };
+    shareRetrodeckSaves = lib.mkEnableOption
+      "writable RetroDECK saves and xemu disk for sequential desktop and TV use";
     desktopRetrodeck = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -132,10 +136,13 @@ in {
     systemd.tmpfiles.rules = [
       "d /run/wolf-api 0700 root root -"
       "d /run/wolf-stream 0700 root root -"
+      # Keep save mountpoints outside Wolf's auto-cleaned RuntimeDirectory.
+      "d ${retroPins} 0700 root root -"
     ];
 
     systemd.services.wolf = lib.mkMerge [ (service "wolf" wolf) {
       description = "Wolf virtual gaming sessions";
+      path = [ pkgs.util-linux ];
       requires = [ "firewall.service" ];
       after = [ "systemd-udevd.service" ];
       preStart = ''
@@ -171,10 +178,12 @@ in {
               && install -m 0644 ${./wolf/retrodeck.sh} /var/lib/wolf/retrodeck.sh \
               && (timeout 10s docker image inspect ${retroImage} >/dev/null 2>&1 \
                   || timeout -k 10s 5m docker pull ${retroImage}) \
+              && ${unpin} \
               && ${retroApp "add"}; then
             echo 'wolf-retrodeck: ready for launch from TV'
           else
             ${retroApp "remove"} || true
+            ${unpin} || echo 'wolf-retrodeck: check stale save mounts' >&2
             echo 'wolf-retrodeck: skipped; check the system Flatpak, image and library' >&2
           fi
         ''}
@@ -186,6 +195,7 @@ in {
             && running=$(docker ps -q --filter 'name=^/wolf$') && test -z "$running"; then
           ${lib.optionalString (cfg.desktopRetrodeck != null) ''
             ${retroApp "remove"} || echo 'wolf-retrodeck: check the managed app before rollback' >&2
+            ${unpin} || echo 'wolf-retrodeck: check stale save mounts' >&2
           ''}
           ${pkgs.python3}/bin/python3 ${../../scripts/wolf-share-library.py} --remove-sway ${swayArgs}
         fi

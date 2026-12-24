@@ -2,6 +2,7 @@
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WOLF = ROOT / 'modules/repo/wolf'
 SCRIPT = ROOT / 'scripts/wolf-retrodeck.py'
+
+
+def private_mounts(test):
+    def isolated(self):
+        if 'WOLF_TEST_PARENT_NS' in os.environ:
+            self.assertNotEqual(os.environ['WOLF_TEST_PARENT_NS'], os.readlink('/proc/self/ns/mnt'))
+            self.isolated = True
+            self.addCleanup(self.run_helper, 'unpin')
+            return test(self)
+        ns = ['unshare', '-Urm', '--propagation', 'private']
+        if not shutil.which('unshare') or subprocess.run([*ns, 'true'], capture_output=True).returncode:
+            self.skipTest('private user/mount namespaces unavailable')
+        name = f'{Path(__file__).stem}.{type(self).__name__}.{test.__name__}'
+        result = subprocess.run([*ns, sys.executable, '-B', '-Werror', '-m', 'unittest', name],
+                                env=dict(os.environ, WOLF_TEST_PARENT_NS=os.readlink('/proc/self/ns/mnt')),
+                                cwd=Path(__file__).parent, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+    return isolated
 
 
 class RetrodeckTest(unittest.TestCase):
@@ -28,21 +47,39 @@ class RetrodeckTest(unittest.TestCase):
             'syscalls': [{'names': ['mount'], 'action': 'SCMP_ACT_ALLOW',
                           'includes': {'caps': ['CAP_SYS_ADMIN']}}],
         }))
-        self.config = base / 'config.toml'
+        self.config = base / 'cfg/config.toml'
+        self.config.parent.mkdir()
+        self.pins = base / 'pins'
+        self.pins.mkdir(mode=0o700)
+        self.tv = base / 'profile-data/tv/WolfRetroDECK/retrodeck'
         seed = (WOLF / 'seed.toml').read_text()
         self.config.write_text(seed.replace('id = "tv"', "id = 'tv'").replace(
             'paired_clients = []', "paired_clients = [{ name = 'paired' }]") +
             "\n[[profiles]]\nid = 'extra'\nname = 'Den'\napps = []\n")
         self.config.chmod(0o600)
 
-    def run_helper(self, action='add', ok=True):
+    def run_helper(self, action='add', ok=True, share=False):
         self.assertTrue(SCRIPT.is_file(), 'No helper to update the existing TV profile')
-        args = [sys.executable, SCRIPT, action, self.config]
+        args = [sys.executable, SCRIPT, action, self.pins if action == 'unpin' else self.config]
         if action == 'add':
             args.extend([WOLF / 'retrodeck.toml', self.library, self.seccomp])
-        result = subprocess.run(args, capture_output=True, text=True)
+            if share:
+                args.extend(['--share-saves', self.pins])
+        # Never let a regression invoke mount on the host, even as root.
+        env = None if getattr(self, 'isolated', False) else dict(os.environ, PATH='')
+        result = subprocess.run(args, capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return tomllib.loads(self.config.read_text())
+
+    def test_preflight_identifies_missing_or_unrecognized_boot_rom_without_writes(self):
+        check = runpy.run_path(str(ROOT / 'scripts/wolf-check.py'))['xemu_status']
+        bios = self.library / 'bios'
+        self.assertIn('missing', check(bios, 'mcpx_1.0.bin'))
+        f = bios / 'MCPX_1.0.BIN'
+        f.write_bytes(b'not firmware')
+        self.assertIn('unrecognized', check(bios, 'mcpx_1.0.bin'))
+        self.assertEqual(f.read_bytes(), b'not firmware')
+        self.assertEqual(list(bios.iterdir()), [f])
 
     def test_read_only_preflight_reports_the_missing_install(self):
         result = subprocess.run([sys.executable, ROOT / 'scripts/wolf-check.py', '--retrodeck'],
@@ -135,11 +172,136 @@ class RetrodeckTest(unittest.TestCase):
             str(cpus / 'cpu0/thermal_throttle'), str(cpus / 'cpu11/thermal_throttle'),
         })
 
-    def retrodeck_host(self):
-        config = self.run_helper()
+    def retrodeck_host(self, share=False):
+        config = self.run_helper(share=share)
         tv = next(profile for profile in config['profiles'] if profile['id'] == 'tv')
         runner = next(a['runner'] for a in tv['apps'] if a['title'] == 'RetroDECK')
         return json.loads(runner['base_create_json'])['HostConfig']
+
+    def initialized_tv(self):
+        for data in (self.tv, self.library):
+            for name in ('saves', 'ES-DE/themes', 'bios'):
+                (data / name).mkdir(parents=True, exist_ok=True)
+            for filename in ('xbox_hdd.qcow2', 'mcpx_1.0.bin', 'Complex.bin'):
+                (data / 'bios' / filename).write_text(data.name)
+        (self.tv / 'saves/private').write_text('original')
+        self.ready = self.tv.parent / '.var/app/net.retrodeck.retrodeck/config/retrodeck/.lock'
+        self.ready.parent.mkdir(parents=True)
+        self.ready.touch()
+
+    def test_interrupted_setup_keeps_desktop_saves_out(self):
+        self.initialized_tv()
+        self.ready.unlink()
+        self.assertTrue(all(m['ReadOnly'] for m in self.retrodeck_host(share=True)['Mounts']))
+
+    def test_sharing_requires_a_private_real_pin_directory(self):
+        result = subprocess.run([sys.executable, SCRIPT, 'add', self.config, WOLF / 'retrodeck.toml',
+                                 self.library, self.seccomp, '--share-saves'], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.pins.chmod(0o755)
+        self.run_helper(share=True, ok=False)
+        self.run_helper('unpin', ok=False)
+        self.pins.chmod(0o700)
+        real = self.pins.rename(self.pins.with_name('real'))
+        self.pins.symlink_to(real)
+        self.run_helper('unpin', ok=False)
+        self.pins = real
+        for leaf in ('saves', 'xbox_hdd.qcow2'):
+            (real / leaf).symlink_to(self.tv / leaf)
+            self.run_helper('unpin', ok=False)
+            (real / leaf).unlink()
+
+    def test_single_nested_firmware_is_read_only_and_ambiguity_is_not_guessed(self):
+        self.initialized_tv()
+        bios = self.library / 'bios'
+        (bios / 'xbox').mkdir()
+        nested = bios / 'xbox/MCPX_1.0.BIN'
+        (bios / 'mcpx_1.0.bin').rename(nested)
+        dest = '/home/retro/retrodeck/bios/mcpx_1.0.bin'
+        def boot_roms():
+            return [m for m in self.retrodeck_host()['Mounts'] if m['Target'] == dest]
+        boot, = boot_roms()
+        self.assertTrue(boot['ReadOnly'])
+        self.assertEqual(boot['Source'], str(nested))
+        (bios / 'MCPX_1.0.bin').write_text('another')
+        self.assertEqual(boot_roms(), [])
+
+    @private_mounts
+    def test_overlay_shares_only_saves_and_xbox_disk_for_writing(self):
+        self.initialized_tv()
+        original = self.config.read_text()
+        self.assertTrue(all(m['ReadOnly'] for m in self.retrodeck_host()['Mounts']))
+        host = self.retrodeck_host(share=True)
+        overlays = {m['Target']: m for m in host['Mounts'] if m['Target'].startswith('/home/retro/')}
+        expected = {'saves', 'bios/xbox_hdd.qcow2', 'bios/mcpx_1.0.bin', 'bios/Complex.bin', 'ES-DE/themes'}
+        self.assertEqual(set(overlays), {'/home/retro/retrodeck/' + p for p in expected})
+        for relative in expected:
+            mount = overlays['/home/retro/retrodeck/' + relative]
+            source = self.library / relative if mount['ReadOnly'] else self.pins / Path(relative).name
+            self.assertEqual(mount['Source'], str(source))
+            self.assertTrue(mount['BindOptions']['NonRecursive'])
+        self.assertEqual({m['Source'] for m in host['Mounts'] if not m['ReadOnly']},
+                         {str(self.pins / 'saves'), str(self.pins / 'xbox_hdd.qcow2')})
+        # Docker resolves the generated paths only when the TV starts a session.
+        (self.library / 'saves/progress').write_text('level 3')
+        for relative in ('saves', 'bios/xbox_hdd.qcow2'):
+            source = self.library / relative
+            original_path = source.rename(source.with_suffix('.old'))
+            source.symlink_to(self.tv / relative)
+            self.assertTrue((self.pins / source.name).samefile(original_path))
+        self.assertEqual((self.pins / 'saves/progress').read_text(), 'level 3')
+        self.assertEqual((self.pins / 'xbox_hdd.qcow2').read_text(), self.library.name)
+        self.run_helper('unpin')
+        self.run_helper('unpin')
+        self.assertFalse((self.pins / 'saves/progress').exists())
+        self.assertFalse((self.pins / 'xbox_hdd.qcow2').samefile(self.library / 'bios/xbox_hdd.old'))
+        self.assertEqual((self.library / 'saves.old/progress').read_text(), 'level 3')
+        self.assertEqual((self.library / 'bios/xbox_hdd.old').read_text(), self.library.name)
+        self.assertTrue(all(m['ReadOnly'] for m in self.retrodeck_host()['Mounts']))
+        self.assertEqual(self.run_helper('remove'), tomllib.loads(original))
+        self.assertEqual((self.tv / 'saves/private').read_text(), 'original')
+        self.assertEqual((self.tv / 'bios/xbox_hdd.qcow2').read_text(), self.tv.name)
+
+    def test_clean_setup_never_mounts_writable_desktop_data(self):
+        (self.library / 'bios/xbox_hdd.qcow2').write_text('desktop')
+        self.assertTrue(all(m['ReadOnly'] for m in self.retrodeck_host(share=True)['Mounts']))
+        self.assertFalse(self.tv.exists())
+
+    @private_mounts
+    def test_shared_saves_never_use_a_private_xbox_disk(self):
+        self.initialized_tv()
+        (self.library / 'bios/xbox_hdd.qcow2').unlink()
+        before = self.config.read_bytes()
+        self.run_helper(share=True, ok=False)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.run_helper('unpin')
+        (self.tv / 'bios/xbox_hdd.qcow2').unlink()
+        mounts = self.retrodeck_host(share=True)['Mounts']
+        self.assertEqual([m['Source'] for m in mounts if not m['ReadOnly']], [str(self.pins / 'saves')])
+
+    @private_mounts
+    def test_overlay_refuses_redirected_saves_and_disk(self):
+        self.initialized_tv()
+        for path in [self.library / 'saves', self.library / 'bios/xbox_hdd.qcow2', self.tv / 'saves']:
+            saved = path.with_name('saved')
+            path.rename(saved)
+            path.symlink_to(saved)
+            before = self.config.read_bytes()
+            self.run_helper(share=True, ok=False)
+            self.assertEqual(self.config.read_bytes(), before)
+            self.run_helper('unpin')
+            path.unlink()
+            saved.rename(path)
+
+    @private_mounts
+    def test_missing_optional_content_does_not_remove_the_tv_app(self):
+        self.initialized_tv()
+        (self.library / 'ES-DE/themes').rmdir()
+        (self.library / 'bios/mcpx_1.0.bin').unlink()
+        paths = {m['Target'] for m in self.retrodeck_host(share=True)['Mounts']}
+        self.assertNotIn('/home/retro/retrodeck/ES-DE/themes', paths)
+        self.assertNotIn('/home/retro/retrodeck/bios/mcpx_1.0.bin', paths)
+        self.assertIn('/home/retro/retrodeck/saves', paths)
 
     def test_private_proc_without_locked_submounts_keeps_sysfs_masks(self):
         host = self.retrodeck_host()

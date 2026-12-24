@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read-only desktop preflight; run as the desktop user, not via sudo."""
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,29 @@ def query(*args):
     if not shutil.which(args[0]):
         return ''
     return subprocess.run(args, text=True, capture_output=True).stdout.strip()
+
+
+def xemu_status(bios, name):
+    path = bios / name
+    if name != 'xbox_hdd.qcow2' and not path.exists():
+        found = [p for p in bios.rglob(name, case_sensitive=False) if not p.is_symlink() and p.is_file()]
+        if len(found) > 1:
+            return 'ambiguous: multiple copies in bios'
+        if found:
+            path = found[0]
+    if path.is_symlink():
+        return 'symlink: not shared'
+    if not path.is_file():
+        return 'missing'
+    if not os.access(path, os.R_OK) or (name == 'xbox_hdd.qcow2' and not os.access(path, os.W_OK)):
+        return 'check permissions'
+    if name == 'mcpx_1.0.bin':
+        # xemu publishes this dump ID, not a security check. Never print ROM data.
+        with path.open('rb') as f:
+            digest = hashlib.md5(f.read(4096), usedforsecurity=False).hexdigest()
+        if digest != 'd49c52a4102f6df7bcf8d0617ac475ed':
+            return f'unrecognized dump: {path.relative_to(bios)}'
+    return f'found: {path.relative_to(bios)}'
 
 
 def retrodeck():
@@ -42,6 +66,18 @@ def retrodeck():
         if cfg['paths'].get(key + '_path') != str(source) or not source.is_dir() or source.resolve() != source:
             sys.exit(f'Check {key}: expected a real directory at {source}')
         print('Read-only:', source)
+    for key, relative in [('saves', 'saves'), ('themes', 'ES-DE/themes')]:
+        source = data / relative
+        if cfg['paths'].get(key + '_path') != str(source) or source.resolve() != source:
+            sys.exit(f'Check {key}: nonstandard path or symlink; expected {source}')
+        if key == 'saves' and (not source.is_dir() or not os.access(source, os.R_OK | os.W_OK | os.X_OK)):
+            sys.exit(f'Check saves: need read, write and traversal permissions at {source}')
+        print(f'{key}:', source if source.is_dir() else 'not present')
+    for name in ('mcpx_1.0.bin', 'Complex.bin', 'xbox_hdd.qcow2'):
+        status = xemu_status(data / 'bios', name)
+        print('xemu', name, status)
+        if not status.startswith('found:'):
+            print('  Not ready for Xbox: resolve this before sharing Xbox progress.')
     print('First-run BIOS copy:', query('du', '-sh', str(data / 'bios')))
     print(query('df', '-h', '/var/lib'))
 
