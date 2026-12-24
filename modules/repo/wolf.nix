@@ -9,6 +9,13 @@ let
   seed = ./wolf/seed.toml;
   profiles = (builtins.fromTOML (builtins.readFile seed)).profiles;
   apps = lib.concatMap (p: map (a: a.runner.image) p.apps) profiles;
+  retrodeck = ./wolf/retrodeck.toml;
+  retroImage = (builtins.fromTOML (builtins.readFile retrodeck)).runner.image;
+  retroPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
+  retroApp = action: lib.escapeShellArgs ([
+    "${retroPython}/bin/python3" ../../scripts/wolf-retrodeck.py action
+    "/var/lib/wolf/cfg/config.toml"
+  ] ++ lib.optionals (action == "add") [ retrodeck cfg.desktopRetrodeck ]);
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";
@@ -84,6 +91,11 @@ in {
       example = "/home/alice/.local/share/Steam/steamapps";
       description = "Desktop Steam library (its steamapps folder) lent to the streamed Steam read-only";
     };
+    desktopRetrodeck = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "RetroDECK data root for the TV app, using the system Flatpak";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -145,12 +157,32 @@ in {
         for image in ${lib.escapeShellArgs apps}; do
           docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
         done
+        ${if cfg.desktopRetrodeck == null then ''
+          # The previous boot may have lost power before ExecStopPost.
+          ${retroApp "remove"} || echo 'wolf-retrodeck: check for a stale TV app' >&2
+        '' else ''
+          # Bound the optional download independently of the broker timeout.
+          if test -d /var/lib/flatpak/app/net.retrodeck.retrodeck/current/active/files \
+              && test -d /var/lib/flatpak/runtime \
+              && install -m 0644 ${./wolf/retrodeck.sh} /var/lib/wolf/retrodeck.sh \
+              && (timeout 10s docker image inspect ${retroImage} >/dev/null 2>&1 \
+                  || timeout -k 10s 5m docker pull ${retroImage}) \
+              && ${retroApp "add"}; then
+            echo 'wolf-retrodeck: ready for launch from TV'
+          else
+            ${retroApp "remove"} || true
+            echo 'wolf-retrodeck: skipped; check the system Flatpak, image and library' >&2
+          fi
+        ''}
       '';
       # Withdraw the bind before a previous generation takes over. ExecStopPost
       # also runs after a failed start; never edit a still-running broker's file.
       postStop = ''
         if test -f /var/lib/wolf/cfg/config.toml && ! test -L /var/lib/wolf/cfg/config.toml \
             && running=$(docker ps -q --filter 'name=^/wolf$') && test -z "$running"; then
+          ${lib.optionalString (cfg.desktopRetrodeck != null) ''
+            ${retroApp "remove"} || echo 'wolf-retrodeck: check the managed app before rollback' >&2
+          ''}
           ${pkgs.python3}/bin/python3 ${../../scripts/wolf-share-library.py} --remove-sway ${swayArgs}
         fi
       '';

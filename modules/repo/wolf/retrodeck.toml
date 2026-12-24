@@ -1,0 +1,29 @@
+# The Fedora XFCE image includes Flatpak, bubblewrap and Sway. Replace only
+# its launch-comp.sh: the GoW entrypoint still sets up the session user/devices.
+# No privilege gain on exec: the image marks bwrap setuid; modern bwrap rejects it.
+# fake-udev needs NET_ADMIN for controller events in the private network namespace.
+title = "RetroDECK"
+icon_png_path = "https://raw.githubusercontent.com/RetroDECK/RetroDECK/2df46ebc26eb59343b2eb751dca70e6aaeb4a112/res/steam_grid/icon.png"
+start_virtual_compositor = true
+start_audio_server = true
+
+[runner]
+type = "docker"
+name = "WolfRetroDECK"
+image = "ghcr.io/games-on-whales/xfce@sha256:27f7e64cbf7fda846d207a7e196bd1a223c5bc7e9e8a5e053638528c1577be16"
+mounts = []
+devices = []
+ports = []
+env = ["GOW_REQUIRED_DEVICES=/dev/input/* /dev/dri/*", "WOLF_MANAGED_RETRODECK=1"]
+base_create_json = '''
+{
+  "HostConfig": {
+    "IpcMode": "private",
+    "NetworkMode": "none",
+    "SecurityOpt": ["no-new-privileges:true"],
+    "CapAdd": ["NET_ADMIN", "NET_RAW", "MKNOD", "SYS_ADMIN", "SYS_NICE"],
+    "Privileged": false,
+    "ShmSize": 1073741824
+  }
+}
+'''

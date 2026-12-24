@@ -1,0 +1,138 @@
+"""Run with the same tomlkit dependency as the Wolf service."""
+import json
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WOLF = ROOT / 'modules/repo/wolf'
+SCRIPT = ROOT / 'scripts/wolf-retrodeck.py'
+
+
+class RetrodeckTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.library = base / 'Retro library'
+        for folder in ['roms', 'bios', 'ES-DE/downloaded_media', 'saves', 'states', 'storage']:
+            (self.library / folder).mkdir(parents=True)
+        self.config = base / 'config.toml'
+        seed = (WOLF / 'seed.toml').read_text()
+        self.config.write_text(seed.replace('id = "tv"', "id = 'tv'").replace(
+            'paired_clients = []', "paired_clients = [{ name = 'paired' }]") +
+            "\n[[profiles]]\nid = 'extra'\nname = 'Den'\napps = []\n")
+        self.config.chmod(0o600)
+
+    def run_helper(self, action='add', ok=True):
+        self.assertTrue(SCRIPT.is_file(), 'No helper to update the existing TV profile')
+        args = [sys.executable, SCRIPT, action, self.config]
+        if action == 'add':
+            args.extend([WOLF / 'retrodeck.toml', self.library])
+        result = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return tomllib.loads(self.config.read_text())
+
+    def test_read_only_preflight_reports_the_missing_install(self):
+        result = subprocess.run([sys.executable, ROOT / 'scripts/wolf-check.py', '--retrodeck'],
+                                env={'PATH': '', 'HOME': str(self.library.parent)},
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('system Flatpak', result.stderr)
+
+    def test_conflicting_app_and_missing_profile_are_not_overwritten(self):
+        seed = self.config.read_text()
+        for text in [seed.replace('title = "Steam"', 'title = "RetroDECK"'),
+                     seed.replace("id = 'tv'", "id = 'other'")]:
+            self.config.write_text(text)
+            for action in ('add', 'remove'):
+                self.run_helper(action, ok=False)
+                self.assertEqual(text, self.config.read_text())
+
+    def test_no_symlink_sources_and_no_private_data_if_media_is_missing(self):
+        media = self.library / 'ES-DE/downloaded_media'
+        media.rmdir()
+        media.symlink_to(self.library.parent, target_is_directory=True)
+        before = self.config.read_bytes()
+        self.run_helper(ok=False)
+        self.assertEqual(before, self.config.read_bytes())
+        media.unlink()
+        app = self.run_helper()['profiles'][1]['apps'][-1]
+        self.assertNotIn('/mnt/media', app['runner']['base_create_json'])
+
+    def test_launcher_seeds_private_bios_once_and_never_replaces_local_files(self):
+        home = self.library.parent / 'runner'
+        home.mkdir()
+        (self.library / 'bios/test').write_text('host')
+        launcher = WOLF / 'retrodeck.sh'
+        self.assertTrue(launcher.is_file(), 'Missing isolated launcher')
+        cmd = ['bash', '-ec', 'source "$1"; prepare_content "$2" "$3" "$4"',
+               'test', launcher, self.library / 'roms', self.library / 'bios',
+               self.library / 'ES-DE/downloaded_media']
+        def prepare():
+            return subprocess.run(cmd, env={'HOME': str(home)}, capture_output=True, text=True)
+        self.assertEqual(prepare().returncode, 0)
+        data = home / 'retrodeck'
+        self.assertEqual((data / 'roms').resolve(), self.library / 'roms')
+        self.assertEqual((data / 'ES-DE/downloaded_media').resolve(), self.library / 'ES-DE/downloaded_media')
+        self.assertEqual((data / 'bios/test').read_text(), 'host')
+        (data / 'bios/test').write_text('private')
+        self.assertEqual(prepare().returncode, 0)
+        self.assertEqual((data / 'bios/test').read_text(), 'private')
+        self.assertEqual((self.library / 'bios/test').read_text(), 'host')
+        (data / 'roms').unlink()
+        (data / 'roms').mkdir()
+        self.assertNotEqual(prepare().returncode, 0)
+        self.assertFalse((data / 'roms').is_symlink())
+
+    def test_private_media_survives_a_later_desktop_media_folder(self):
+        home = self.library.parent / 'runner'
+        media = self.library / 'ES-DE/downloaded_media'
+        media.rmdir()
+        cmd = ['bash', '-ec', 'source "$1"; prepare_content "$2" "$3" "$4"',
+               'test', WOLF / 'retrodeck.sh', self.library / 'roms', self.library / 'bios', media]
+        subprocess.run(cmd, env={'HOME': str(home)}, check=True)
+        own = home / 'retrodeck/ES-DE/downloaded_media'
+        own.mkdir()
+        (own / 'cover').write_text('private')
+        media.mkdir()
+        subprocess.run(cmd, env={'HOME': str(home)}, check=True)
+        self.assertFalse(own.is_symlink())
+        self.assertEqual((own / 'cover').read_text(), 'private')
+
+    def test_abrupt_stop_then_disabled_start_without_a_library(self):
+        before = tomllib.loads(self.config.read_text())
+        self.run_helper()
+        self.library.rename(self.library.with_name('offline'))
+        self.assertEqual(self.run_helper('remove'), before)
+
+    def test_existing_tv_gets_one_isolated_app_and_clean_rollback(self):
+        before = tomllib.loads(self.config.read_text())
+        config = self.run_helper()
+        app = config['profiles'][1]['apps'].pop()
+        self.assertEqual(config, before)
+        self.assertEqual(app['title'], 'RetroDECK')
+        self.assertTrue(app['start_virtual_compositor'] and app['start_audio_server'])
+        runner = app['runner']
+        self.assertRegex(runner['image'], r'^ghcr.io/games-on-whales/xfce@sha256:[a-f0-9]{64}$')
+        self.assertEqual(runner['devices'] + runner['ports'] + runner['mounts'], [])
+        host = json.loads(runner['base_create_json'])['HostConfig']
+        self.assertFalse(host['Privileged'])
+        self.assertEqual(host['SecurityOpt'], ['no-new-privileges:true'])
+        self.assertEqual(host['NetworkMode'], 'none')
+        self.assertIn('NET_ADMIN', host['CapAdd'])  # fake-udev hotplug in this netns
+        self.assertEqual(host['IpcMode'], 'private')
+        self.assertTrue(all(m['ReadOnly'] and m['Type'] == 'bind' for m in host['Mounts']))
+        self.assertEqual({m['Source'] for m in host['Mounts']}, {
+            '/var/lib/flatpak/app/net.retrodeck.retrodeck', '/var/lib/flatpak/runtime',
+            '/var/lib/wolf/retrodeck.sh', *(str(self.library / x) for x in
+                                          ('roms', 'bios', 'ES-DE/downloaded_media'))})
+        saved = self.config.read_bytes()
+        self.run_helper()
+        self.assertEqual(self.config.read_bytes(), saved)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.run_helper('remove'), before)
+        self.assertEqual(self.run_helper('remove'), before)

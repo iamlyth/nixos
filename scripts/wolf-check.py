@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read-only desktop preflight; run as the desktop user, not via sudo."""
+import json
 import os
 import re
 import shutil
@@ -15,6 +16,34 @@ def query(*args):
     if not shutil.which(args[0]):
         return ''
     return subprocess.run(args, text=True, capture_output=True).stdout.strip()
+
+
+def retrodeck():
+    app = 'net.retrodeck.retrodeck'
+    root = Path('/var/lib/flatpak')
+    deployment = root / 'app' / app / 'current/active'
+    runtime = query('flatpak', 'info', '--system', '--show-runtime', app)
+    if not runtime or not (deployment / 'files').is_dir():
+        sys.exit('RetroDECK system Flatpak not found under /var/lib/flatpak')
+    if not (root / 'runtime' / runtime / 'active/files').is_dir():
+        sys.exit(f'Missing system runtime: {runtime}')
+    home = Path.home()
+    conf = home / '.var/app' / app / 'config/retrodeck/retrodeck.json'
+    if not conf.is_file():
+        sys.exit(f'Missing {conf}')
+    cfg = json.loads(conf.read_text())
+    print('RetroDECK:', cfg.get('version'), deployment.resolve(), runtime)
+    data = home / 'retrodeck'
+    for key, relative in [('roms', 'roms'), ('bios', 'bios'), ('downloaded_media', 'ES-DE/downloaded_media')]:
+        source = data / relative
+        if key == 'downloaded_media' and not source.exists():
+            print('No shared artwork directory; using private media')
+            continue
+        if cfg['paths'].get(key + '_path') != str(source) or not source.is_dir() or source.resolve() != source:
+            sys.exit(f'Check {key}: expected a real directory at {source}')
+        print('Read-only:', source)
+    print('First-run BIOS copy:', query('du', '-sh', str(data / 'bios')))
+    print(query('df', '-h', '/var/lib'))
 
 
 def libraries():
@@ -43,11 +72,7 @@ def libraries():
         print('No Steam root found for this user')
     app = 'net.retrodeck.retrodeck'
     print('RetroDECK:', query('flatpak', 'info', '--show-location', app) or 'not detected')
-    conf = home/'.var/app'/app/'config/retrodeck/retrodeck.cfg'
-    if conf.is_file():
-        for line in conf.read_text(errors='replace').splitlines():
-            if line.partition('=')[0].lower() in ('rdhome', 'roms_folder', 'bios_folder', 'saves_folder'):
-                print(line)
+    print('Run --retrodeck separately to check the TV app prerequisites.')
     # Report without touching the share: looking at an automount point mounts it.
     print('RetroDECK home candidate:', home/'retrodeck' if (home/'retrodeck').is_dir() else 'not found')
     share = '/run/media/gamestore'
@@ -114,6 +139,8 @@ def ports(tcp, udp):
 if __name__ == '__main__':
     if sys.argv[1:] == ['--inputs']:
         inputs()
+    elif sys.argv[1:] == ['--retrodeck']:
+        retrodeck()
     elif sys.argv[1:2] == ['--service']:
         ports(sys.argv[2], sys.argv[3])
         print(render_node())
@@ -135,4 +162,4 @@ if __name__ == '__main__':
         ports('47984,47989,48010,48080,8088', '47999,48100,48200')
         print('No conflicting listeners found')
     else:
-        sys.exit('Usage: python3 scripts/wolf-check.py [--inputs | --den | --service TCP UDP]')
+        sys.exit('Usage: python3 scripts/wolf-check.py [--inputs | --retrodeck | --den | --service TCP UDP]')
