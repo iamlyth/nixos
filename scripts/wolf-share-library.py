@@ -24,12 +24,18 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import NoReturn
 
 HOME = '/home/retro'  # Wolf mounts a session's folder here (sessions/common.cpp).
 LIBRARY = f'{HOME}/.local/share/Steam/steamapps'
 PAIR = re.compile(r'"([^"]*)"\s+(?:"([^"]*)"|([0-9]+))')
 RECORD = re.compile(r'appmanifest_([0-9]+)\.acf$')
 FULLY_INSTALLED = 4
+# Steam writes locks (e.g. soldier_platform_*/files/.ref) inside its runtimes.
+# Keep these in the runner's writable home, including their own appmanifests.
+PRIVATE_TOOL = re.compile(
+    r'SteamLinuxRuntime(?:_.*)?|Proton(?:[ -].*)?|Steamworks Shared|Steam Controller Configs|SteamVR', re.I
+)
 
 
 def fields_of(text: str) -> dict:
@@ -37,7 +43,7 @@ def fields_of(text: str) -> dict:
     return {key.lower(): quoted or bare for key, quoted, bare in PAIR.findall(text)}
 
 
-def die(message: str, *args) -> None:
+def die(message: str, *args) -> NoReturn:
     sys.exit(f'wolf-share-library: {message.format(*args)}')
 
 
@@ -55,28 +61,27 @@ def steam_app(seed: Path) -> tuple:
 
 
 def installed(library: Path) -> dict:
-    """{appid: install record bytes} of the desktop games that are complete and present."""
+    """Map complete desktop games to (manifest bytes, install folder), excluding tools."""
     records = {}
     for manifest in sorted(library.glob('appmanifest_*.acf')):
         appid = RECORD.match(manifest.name)
-        if not appid or not manifest.is_file():
+        if not appid or manifest.is_symlink() or not manifest.is_file():
             continue
-        fields = fields_of(manifest.read_text(errors='replace'))
+        data = manifest.read_bytes()
+        fields = fields_of(data.decode(errors='replace'))
         folder = fields.get('installdir', '')
-        try:
-            complete = fields.get('appid') == appid.group(1) and int(fields.get('stateflags', '0')) == FULLY_INSTALLED
-            present = folder and (library / 'common' / folder).is_dir()
-        except ValueError:
-            complete = False
-        # A mount string is split on ':' and this script's rewrite on '[' and ']'.
-        unsafe = bool(re.search(r'[:/\[\]]', folder)) or folder.startswith('.')
-        if complete and present and not unsafe:
-            records[appid.group(1)] = (manifest.read_bytes(), folder)
+        if PRIVATE_TOOL.fullmatch(folder) or not folder or folder.startswith('.') or re.search(r'[:/\[\]\x00-\x1f]', folder):
+            continue
+        source = library / 'common' / folder
+        if source.is_symlink() or not source.is_dir():
+            continue
+        if fields.get('appid') == appid[1] and fields.get('stateflags') == str(FULLY_INSTALLED):
+            records[appid[1]] = (data, folder)
     return records
 
 
-def mounts_for(library: Path, records: dict) -> list:
-    return [f'{library}/common/{folder}:{LIBRARY}/common/{folder}:ro' for _, folder in records.values()]
+def game_mount(library: Path, folder: str) -> str:
+    return f'{library}/common/{folder}:{LIBRARY}/common/{folder}:ro'
 
 
 def records_home(state: Path, steam: tuple, create: bool):
@@ -86,6 +91,8 @@ def records_home(state: Path, steam: tuple, create: bool):
     if not folder.is_dir():
         return None
     library = folder / '.local' / 'share' / 'Steam' / 'steamapps'
+    if library.resolve() != library.absolute():
+        die('refusing to edit manifests through a symlink: {}', library)
     if create:
         owner = folder.stat()
         for part in (library.parent.parent.parent, library.parent.parent, library.parent, library):
@@ -95,12 +102,50 @@ def records_home(state: Path, steam: tuple, create: bool):
     return library
 
 
-def sync_records(library: Path, home: Path, wanted: dict, verbose: bool) -> str:
-    """Make the streamed Steam's records match the desktop's: {added, refreshed, removed}."""
+def retire_records(home: Path, library: Path, wanted: dict, withdrawn: set[str], legacy: bool) -> int:
+    """Back up obsolete, complete install records, never a private or pending tool."""
+    if not (withdrawn or legacy) or (home / 'common').is_symlink():
+        return 0
+    backup = None
+    count = 0
+    for stale in home.glob('appmanifest_*.acf'):
+        match = RECORD.fullmatch(stale.name)
+        if not match or match[1] in wanted or stale.is_symlink() or not stale.is_file():
+            continue
+        data = stale.read_bytes()
+        fields = fields_of(data.decode(errors='replace'))
+        if fields.get('appid') != match[1] or fields.get('stateflags') != str(FULLY_INSTALLED):
+            continue
+        folder = fields.get('installdir', '')
+        if PRIVATE_TOOL.fullmatch(folder):
+            # Whole-library binds did not list individual folders. Require a
+            # byte-identical desktop record for either generation of tool binds.
+            original = library / stale.name
+            if not (legacy or folder in withdrawn) or '/' in folder:
+                continue
+            if original.is_symlink() or not original.is_file() or original.read_bytes() != data:
+                continue
+        elif folder not in withdrawn:
+            continue
+        local = home / 'common' / folder
+        if local.is_symlink() or (local.exists() and (not local.is_dir() or any(local.iterdir()))):
+            continue
+        # Docker may have created an empty mountpoint, not an installation.
+        if backup is None:
+            backup = Path(tempfile.mkdtemp(dir=home, prefix='.wolf-withdrawn-'))
+        stale.rename(backup / stale.name)
+        count += 1
+    return count
+
+
+def sync_records(home: Path, wanted: dict, removed: int) -> str:
+    """Refresh only the manifests for configured game mounts."""
     home_owner = home.stat()
-    counts = {'added': 0, 'refreshed': 0, 'removed': 0}
+    counts = {'added': 0, 'refreshed': 0, 'removed': removed}
     for appid, (data, _) in wanted.items():
         target = home / f'appmanifest_{appid}.acf'
+        if target.is_symlink():
+            die('refusing to edit a symlink: {}', target)
         kind = 'refreshed' if target.is_file() else 'added'
         if target.is_file() and target.read_bytes() == data:
             continue
@@ -115,18 +160,10 @@ def sync_records(library: Path, home: Path, wanted: dict, verbose: bool) -> str:
             os.unlink(tmp)
             raise
         counts[kind] += 1
-        if verbose:
-            print(f'wolf-share-library: {kind} the install record of game {appid}', flush=True)
-    for stale in home.glob('appmanifest_*.acf'):
-        if RECORD.match(stale.name) and stale.stem.split('_')[1] not in wanted:
-            stale.unlink()
-            counts['removed'] += 1
-            if verbose:
-                print(f'wolf-share-library: removed the install record of {stale.name} (gone or incomplete on the desktop)', flush=True)
     return ', '.join(f'{count} {name}' for name, count in counts.items()) or 'already current'
 
 
-def sessions_active(sock: str) -> bool:
+def sessions_active(sock: Path) -> bool:
     """True when Wolf answers with a running session, or with something unreadable."""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
@@ -175,27 +212,19 @@ def app_span(lines: list, parsed: dict, steam: tuple) -> tuple:
         die('expected one {} app in the {} profile, found {}', steam[1], steam[0], flat.count(steam[:2]))
     headers = [n for n, line in enumerate(lines) if line.strip() == '[[profiles.apps]]']
     if len(headers) != len(flat):
-        die('cannot find the app headers in {}', config)
+        die('cannot match app headers to the parsed profiles')
     first = headers[flat.index(steam[:2])]
     after = [n for n in headers if n > first] + [n for n, line in enumerate(lines) if n > first and line.strip() == '[[profiles]]']
     return first, (min(after) - 1 if after else len(lines) - 1)
 
 
-def sync_mounts(config: Path, steam: tuple, library: Path, wanted: list) -> None:
-    """Overlay each lent desktop game read-only; other mounts, including Wolf's own, stay."""
-    before = tomllib.loads(config.read_text())
-    mounts = steam_in(before, steam)['runner'].get('mounts')
-    if mounts is None:
-        die('the Steam app has no mounts list; leaving {} alone', config)
-    if any(re.search(r'[\[\]]', m) for m in mounts + wanted):
+def render_mounts(config: Path, steam: tuple, before: dict, new: list[str]) -> str | None:
+    """Only rewrite the managed Steam runner's mount array."""
+    mounts = steam_in(before, steam)['runner']['mounts']
+    if any(re.search(r'[\[\]]', m) for m in mounts + new):
         die('a mount contains [ or ], which this script cannot rewrite safely')
-    common = str(library / 'common')
-    # Earlier versions lent the whole folder with one mount; it is managed too.
-    ours = lambda mount: (lambda source: source == common or source.startswith(common + '/'))(mount.split(':', 1)[0])
-    new = [m for m in mounts if not ours(m)] + wanted
     if new == mounts:
         return
-
     lines = config.read_text().splitlines(keepends=True)
     first, last = app_span(lines, before, steam)
     found = [n for n in range(first, last + 1) if re.match(r'mounts\s*=', lines[n].strip())]
@@ -210,6 +239,10 @@ def sync_mounts(config: Path, steam: tuple, library: Path, wanted: list) -> None
     steam_in(expected, steam)['runner']['mounts'] = new
     if tomllib.loads(updated) != expected:
         die('refusing to write {}: it would change more than the game mounts', config)
+    return updated
+
+
+def save_config(config: Path, updated: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=config.parent, prefix='.share-')
     try:
         with os.fdopen(fd, 'w') as handle:
@@ -222,7 +255,40 @@ def sync_mounts(config: Path, steam: tuple, library: Path, wanted: list) -> None
     except BaseException:
         os.unlink(tmp)
         raise
-    print(f'wolf-share-library: game mounts now: {len(wanted)} desktop game(s), {len(new) - len(wanted)} other(s)', flush=True)
+
+
+def share_games(config: Path, steam: tuple, library: Path, home: Path | None,
+                wanted: dict, watch: bool) -> tuple[dict, int]:
+    """Never lend a manifest until its corresponding read-only bind is configured."""
+    before = tomllib.loads(config.read_text())
+    runner = steam_in(before, steam)['runner']
+    if runner.get('name') != steam[2] or not isinstance(runner.get('mounts'), list):
+        die('the Steam app has no mounts list or the runner changed; leaving {} alone', config)
+    previous = runner['mounts']
+    if watch:
+        mounted = {key: entry for key, entry in wanted.items() if game_mount(library, entry[1]) in previous}
+        return mounted, 0
+
+    # Only exact binds produced by this helper count as ours, not custom Den
+    # mounts with another destination. Also drop the old whole-library bind.
+    legacy = f'{library}/common:{LIBRARY}/common:ro'
+    kept, old = [], set()
+    for mount in previous:
+        folder = Path(mount.split(':', 1)[0]).name
+        if folder not in ('', '.', '..') and mount == game_mount(library, folder):
+            old.add(folder)
+        elif mount != legacy:
+            kept.append(mount)
+    folders = dict.fromkeys(folder for _, folder in wanted.values())
+    updated = render_mounts(config, steam, before, kept + [game_mount(library, folder) for folder in folders])
+    removed = 0
+    if updated is not None:
+        # Validate first, then retire before replacing the only record of the
+        # previous binds. A failed backup can be retried on the next startup.
+        if home is not None:
+            removed = retire_records(home, library, wanted, old.difference(folders), legacy in previous)
+        save_config(config, updated)
+    return wanted, removed
 
 
 def main(argv: list) -> int:
@@ -232,9 +298,8 @@ def main(argv: list) -> int:
     library, state, seed, config, sock = (Path(arg) for arg in argv[1:6])
     steam = steam_app(seed)
     verbose = mode == '--status'
-    available = (library / 'common').is_dir()
+    available = not (library / 'common').is_symlink() and (library / 'common').is_dir()
     wanted = installed(library) if available else {}
-    mounts = mounts_for(library, wanted)
 
     if mode == '--watch' and sessions_active(sock):
         print('wolf-share-library: refresh postponed: a Wolf session is running', flush=True)
@@ -250,16 +315,17 @@ def main(argv: list) -> int:
             size = int(fields.get('sizeondisk', '0')) / 2**30
             print(f'wolf-share-library: {fields.get("name", appid)} ({appid}): {size:.1f} GiB, lent', flush=True)
         if skipped:
-            print(f'wolf-share-library: {skipped} game(s) not lent: being installed, updated or repaired on the desktop,'
-                  ' or the folder name cannot be mounted', flush=True)
+            print(f'wolf-share-library: {skipped} game(s) not lent: private Steam tools, incomplete installs'
+                  ' or unsupported folders', flush=True)
 
+    if verbose:
+        return 0
     home = records_home(state, steam, create=mode is None)
+    wanted, removed = share_games(config, steam, library, home, wanted, mode == '--watch')
     changed = 'records not touched: the streamed Steam has no folder yet'
-    if home and home.is_dir() and mode != '--status':
-        changed = sync_records(library, home, wanted, verbose)
-
-    if mode is None and config.is_file():
-        sync_mounts(config, steam, library, mounts)
+    if home and home.is_dir():
+        changed = sync_records(home, wanted, removed)
+    if mode is None:
         print(f'wolf-share-library: {len(wanted)} desktop game(s) lent read-only, one read-only mount each; {changed}', flush=True)
     return 0
 
