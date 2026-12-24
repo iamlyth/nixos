@@ -12,6 +12,8 @@ let
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";
+  # Arguments of the script that lends the desktop Steam library read-only.
+  shareArgs = lib.escapeShellArgs [ cfg.desktopSteam "/var/lib/wolf" seed "/var/lib/wolf/cfg/config.toml" socket ];
   # Listed clients are admitted ahead of nixos-fw; iptables stops at the
   # first matching rule, so the admits come before the drop. Every other
   # ordinary-network source is dropped and a rate-limited sample is logged
@@ -62,6 +64,12 @@ in {
       description = "Moonlight clients allowed on the LAN interface, as IPv4 addresses or ranges";
     };
     interface = lib.mkOption { type = lib.types.str; description = "LAN ingress interface"; };
+    desktopSteam = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/alice/.local/share/Steam/steamapps";
+      description = "Desktop Steam library (its steamapps folder) lent to the streamed Steam read-only";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -110,6 +118,11 @@ in {
         install -d -m 0700 /var/lib/wolf/cfg
         ${pkgs.bash}/bin/bash ${./wolf/init.sh} ${seed} /var/lib/wolf/cfg
         ${pkgs.python3}/bin/python3 ${../../scripts/wolf-migrate-images.py} ${seed} /var/lib/wolf/cfg/config.toml
+        # Lending is optional: a refusal must not keep Wolf from starting.
+        ${lib.optionalString (cfg.desktopSteam != null) ''
+          ${pkgs.python3}/bin/python3 ${../../scripts/wolf-share-library.py} ${shareArgs} \
+            || echo 'wolf-share-library: nothing lent; see the message above' >&2
+        ''}
         for image in ${lib.escapeShellArgs apps}; do
           docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
         done
@@ -134,6 +147,23 @@ in {
           --unix-socket ${socket} http://localhost/api/v1/profiles -o /dev/null
       '';
     } ];
+
+    # Only the entries directly inside the library folder are watched, which
+    # is where Steam keeps the install records.
+    systemd.paths.wolf-share-refresh = lib.mkIf (cfg.desktopSteam != null) {
+      description = "Refresh the streamed Steam's install records when the desktop library changes";
+      wantedBy = [ "multi-user.target" ];
+      pathConfig = {
+        Unit = "wolf-share-refresh.service";
+        PathChanged = [ cfg.desktopSteam ];
+      };
+    };
+    systemd.services.wolf-share-refresh = lib.mkIf (cfg.desktopSteam != null) {
+      description = "Refresh the streamed Steam's install records from the desktop library";
+      partOf = [ "wolf.service" ];
+      serviceConfig.Type = "oneshot";
+      script = "${pkgs.python3}/bin/python3 ${../../scripts/wolf-share-library.py} --watch ${shareArgs}";
+    };
 
     systemd.services.wolf-den = lib.mkMerge [ (service "wolf-den" den) {
       description = "Wolf Den (administration from the desktop and Tailscale)";

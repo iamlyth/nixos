@@ -235,6 +235,7 @@
   # gaming
   wolfmodule = {
     enable = true;
+    desktopSteam = "/home/lalobied/.local/share/Steam/steamapps";
     # Temporary while diagnosing pairing: the TV's whole network segment and
     # the Hermes LXC (10.23.10.18) may connect. Restore to [ "10.23.30.10" ].
     clients = [
