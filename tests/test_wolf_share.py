@@ -41,9 +41,75 @@ class LibraryTest(unittest.TestCase):
         result = subprocess.run([sys.executable, '-Werror', SCRIPT, *args, self.source, self.state,
                                  SEED, self.config, self.socket], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        parsed = tomllib.loads(self.config.read_text())
+        return self.steam_mounts(tomllib.loads(self.config.read_text()))
+
+    @staticmethod
+    def steam_mounts(parsed):
         return next(a['runner']['mounts'] for p in parsed['profiles'] for a in p['apps']
                     if a['runner']['name'] == 'WolfSteam')
+
+    def configure_sway(self, mode='--sway'):
+        return subprocess.run([sys.executable, '-Werror', SCRIPT, mode, SEED, self.config,
+                               self.state / 'steam-sway.conf'], text=True, capture_output=True)
+
+    def test_sway_mount_survives_restarts_and_library_refresh(self):
+        bind = f'{self.state}/steam-sway.conf:/cfg/sway/config:ro'
+        for mounts in ('[]', "[\n        '/data:/extra:ro',\n    ]"):
+            with self.subTest(mounts=mounts):
+                text = SEED.read_text().replace('mounts = []', 'mounts = ' + mounts)
+                text = text.replace('name = "WolfSteam"', "name = 'WolfSteam'")
+                self.config.write_text(text)
+                expected = tomllib.loads(text)
+                self.steam_mounts(expected).append(bind)
+                result = self.configure_sway()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(tomllib.loads(self.config.read_text()), expected)
+                mounts_after_share = self.steam_mounts(expected) + [self.mount('Example Game')]
+                self.assertEqual(self.sync(), mounts_after_share)
+                saved = self.config.read_bytes()
+                self.assertEqual(self.configure_sway().returncode, 0)
+                self.assertEqual(self.sync('--watch'), mounts_after_share)
+                self.assertEqual(self.config.read_bytes(), saved)
+
+    def test_stop_withdraws_only_the_managed_template(self):
+        self.config.write_text(SEED.read_text().replace('mounts = []', "mounts = ['/data:/extra:ro']"))
+        self.sync()
+        before = tomllib.loads(self.config.read_text())
+        self.assertEqual(self.configure_sway().returncode, 0)
+        self.assertNotEqual(tomllib.loads(self.config.read_text()), before)
+        for _ in range(2):
+            result = self.configure_sway('--remove-sway')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(tomllib.loads(self.config.read_text()), before)
+
+    def test_later_admin_mount_wins_over_existing_managed_bind(self):
+        for old, custom in [('"IpcMode": "private",', '"Binds": ["/custom:/cfg/sway/config:ro"],'),
+                            ('"IpcMode": "private",', '"Mounts": [{"Target":"/cfg/sway"}],'),
+                            ('mounts = [', 'mounts = ["/custom:/cfg:ro", ')]:
+            with self.subTest(custom=custom):
+                seed = SEED.read_text()
+                self.config.write_text(seed)
+                self.assertEqual(self.configure_sway().returncode, 0)
+                text = self.config.read_text()
+                prefix, marker, app = text.rpartition('name = "WolfSteam"')
+                self.config.write_text(prefix + marker + app.replace(old, custom))
+                expected = tomllib.loads(self.config.read_text())
+                self.steam_mounts(expected).remove(f'{self.state}/steam-sway.conf:/cfg/sway/config:ro')
+                result = self.configure_sway()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(tomllib.loads(self.config.read_text()), expected)
+
+    def test_sway_preserves_custom_runner_or_competing_template(self):
+        for old, new in [('mounts = []', "mounts = ['/custom:/cfg/sway/config:ro']"),
+                         ('mounts = []', "mounts = ['/custom:/cfg/sway:rw']"),
+                         ('games-on-whales/steam@', 'other/steam@'),
+                         ('RUN_SWAY=true', 'RUN_GAMESCOPE=true')]:
+            with self.subTest(new=new):
+                before = SEED.read_text().replace(old, new)
+                self.config.write_text(before)
+                result = self.configure_sway()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.config.read_text(), before)
 
     def test_migrate_existing_mounts_without_clobbering_private_tools(self):
         folder = 'SteamLinuxRuntime_soldier'

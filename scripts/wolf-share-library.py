@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Lend the desktop Steam library to Wolf's streamed Steam, read-only.
+"""Manage read-only mounts for Wolf's streamed Steam.
 
 Usage: wolf-share-library.py [--status | --watch] <desktop steamapps> <wolf state> <seed.toml> <config.toml> <wolf socket>
+       wolf-share-library.py (--sway | --remove-sway) <seed.toml> <config.toml> <template>
+
+--sway supplies the managed Steam runner's Sway template independently of
+library sharing. --remove-sway withdraws only that bind when Wolf stops.
 
 The desktop library is never written: each complete game's folder is
 mounted read-only where the streamed Steam keeps its own, so that Steam keeps
 a normal writable library for its own games and tools. Each game's install record (appmanifest_<appid>.acf) is copied into the streamed
 Steam's library while the desktop copy is fully installed. Saves,
-compatibility files and updates stay with whichever Steam owns them. Only
-mounts that point at the desktop library are managed; any doubt leaves the
-config alone.
+compatibility files and updates stay with whichever Steam owns them.
 
 --status reports without writing. --watch only refreshes install records and
 waits while Wolf reports a running session. Wolf and Den own config.toml
-while running, so mounts are changed only in the Wolf service's ExecStartPre.
+while running, so mounts are changed only in ExecStartPre and ExecStopPost.
 """
 import copy
 import json
@@ -28,6 +30,7 @@ from typing import NoReturn
 
 HOME = '/home/retro'  # Wolf mounts a session's folder here (sessions/common.cpp).
 LIBRARY = f'{HOME}/.local/share/Steam/steamapps'
+SWAY_CONFIG = Path('/cfg/sway/config')
 PAIR = re.compile(r'"([^"]*)"\s+(?:"([^"]*)"|([0-9]+))')
 RECORD = re.compile(r'appmanifest_([0-9]+)\.acf$')
 FULLY_INSTALLED = 4
@@ -238,7 +241,7 @@ def render_mounts(config: Path, steam: tuple, before: dict, new: list[str]) -> s
     expected = copy.deepcopy(before)
     steam_in(expected, steam)['runner']['mounts'] = new
     if tomllib.loads(updated) != expected:
-        die('refusing to write {}: it would change more than the game mounts', config)
+        die('refusing to write {}: it would change more than the Steam mounts', config)
     return updated
 
 
@@ -291,7 +294,49 @@ def share_games(config: Path, steam: tuple, library: Path, home: Path | None,
     return wanted, removed
 
 
+def has_custom_sway_mount(runner: dict, other_mounts: list[str]) -> bool:
+    # Wolf appends its runner mounts to the Docker options set in Den.
+    host = json.loads(runner.get('base_create_json') or '{}').get('HostConfig', {})
+    binds = other_mounts + (host.get('Binds') or [])
+    targets = [Path(m.split(':')[1] if ':' in m else m) for m in binds]
+    targets.extend(Path(m['Target']) for m in host.get('Mounts') or [])
+    return any(dest == SWAY_CONFIG or dest in SWAY_CONFIG.parents for dest in targets)
+
+
+def configure_sway(seed: Path, config: Path, template: Path, *, remove: bool) -> None:
+    """Manage only our exact bind, even when Den overrides the runner later."""
+    steam = steam_app(seed)
+    before = tomllib.loads(config.read_text())
+    try:
+        runner = steam_in(before, steam).get('runner', {})
+    except StopIteration:  # The managed app was removed in Den.
+        return
+    mounts = runner.get('mounts')
+    if not isinstance(mounts, list):
+        return
+    bind = f'{template}:{SWAY_CONFIG}:ro'
+    kept = [m for m in mounts if m != bind]
+    pinned = steam_in(tomllib.loads(seed.read_text()), steam)['runner']['image']
+    if (not remove and runner.get('name') == steam[2] and runner.get('image') == pinned
+            and 'RUN_SWAY=true' in runner.get('env', []) and not has_custom_sway_mount(runner, kept)):
+        if mounts.count(bind) == 1:
+            return
+        kept.append(bind)
+    elif bind not in mounts:
+        return
+    updated = render_mounts(config, steam, before, kept)
+    if updated is not None:
+        save_config(config, updated)
+        action = 'added' if bind in kept else 'removed'
+        print(f'wolf: {action} read-only Steam Sway template')
+
+
 def main(argv: list) -> int:
+    if len(argv) > 1 and argv[1] in ('--sway', '--remove-sway'):
+        if len(argv) != 5:
+            die('usage: wolf-share-library.py {} <seed.toml> <config.toml> <template>', argv[1])
+        configure_sway(*map(Path, argv[2:]), remove=argv[1] == '--remove-sway')
+        return 0
     mode = argv.pop(1) if argv[1:2] and argv[1] in ('--status', '--watch') else None
     if len(argv) != 6:
         die('usage: wolf-share-library.py [--status | --watch] <desktop steamapps> <wolf state> <seed.toml> <config.toml> <wolf socket>')

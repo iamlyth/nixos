@@ -40,6 +40,22 @@ Loopback, the addresses listed in `wolfmodule.clients` when they arrive on `enp1
 
 **Den compatibility:** Use Den for pairing and inspection first. Do not edit the live TV profile or import default applications until a disposable profile edit has survived a restart. Wolf v2026.12 expects `video_producer_buffer_caps` in API app objects; the pinned Den app form omits it and its binding removes a profile before re-adding it.[18][19][20] This is a source-level risk, not a reproduced runtime failure. Use the stopped-service TOML procedure below for app edits.
 
+### Steam fullscreen behavior
+
+Sway waits for a Steam window to have a title before forcing it fullscreen. This keeps untitled startup windows from taking over the screen. A game that never sets a window title can still request fullscreen itself.
+
+Nix patches the pinned Fedora Sway template [21] at build time. On each Wolf start the module installs it at `/var/lib/wolf/steam-sway.conf` and adds a read-only bind at `/cfg/sway/config` to the managed Steam runner. This works with existing profiles and without library sharing. A custom template mount takes precedence. The launcher copies the template to the writable session home and appends its resolution and startup command [22]. When updating the Steam image, review this template pin too.
+
+After starting **a fresh Steam session** (not just reconnecting), verify the loaded rule:
+
+```sh
+C=$(sudo docker ps -q --filter name=WolfSteam)
+sudo docker exec -u retro "$C" sh -c 'swaymsg -s "$XDG_RUNTIME_DIR/sway.socket" -p -t get_config' | grep -F 'steam_app_'
+# Expect: for_window [class="steam_app_.*" title="."] fullscreen enabled
+```
+
+Stop all lobbies before a rollback. A clean `systemctl stop wolf-den wolf` withdraws only the module’s template bind after the broker exits. Switching back to the previous generation then uses the stock template without editing the live TOML. The current generation adds its bind again at the next Wolf start. If Docker is unavailable at shutdown, check the service log and verify the bind is gone before rolling back.
+
 ## Trust boundary and data
 
 Wolf, not GNOME, creates the display and PulseAudio sink. The broker has Docker socket, udev and device access. Treat it and Wolf UI's management socket as privileged, **not** a VM security boundary. The gaming runner has no Docker/API socket, host login directory, physical inputs, desktop sound socket, X11 socket or GNOME Wayland mount. It uses a private IPC namespace and shares GPU compute, memory and video hardware.[8][10] Steam uses Sway inside its own session and starts Big Picture. A game exit should return to the virtual session or terminate it. Never add a host desktop runner, external Pulse server, host runtime, X11, PipeWire or physical device mount in Den.[9][11]
@@ -105,3 +121,5 @@ If all checks pass, persist with `sudo nixos-rebuild switch --flake .#desktopOS`
 [18] https://github.com/games-on-whales/wolf/blob/1794ab4444981d4e03f71ab729f3a1d2cafcdf4b/src/moonlight-server/events/reflectors.hpp
 [19] https://github.com/games-on-whales/wolf-den/blob/3bf48add9a14779414367615b0140a8c6704a2cb/WolfLeash/Components/Pages/Apps/SubComponent/AppForm.razor
 [20] https://github.com/games-on-whales/GamesOnWhales.Wolf.Net.Bindings/blob/e1695aa0ecbf07bd8634dc4541e0967ab608c8f9/GamesOnWhales.Wolf.Net.Bindings/WolfApi.ProfileHelpers.cs
+[21] https://github.com/games-on-whales/gow/blob/edf2fd0634a7d65ec595c82fafdff4e7e4051997/images/base-app/build-fedora/configs/sway/config#L106-L113
+[22] https://github.com/games-on-whales/gow/blob/edf2fd0634a7d65ec595c82fafdff4e7e4051997/images/base-app/build-fedora/scripts/launch-comp.sh#L29-L42

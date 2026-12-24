@@ -12,6 +12,20 @@ let
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";
+  # Match the Fedora Steam image in seed.toml. The launcher copies this template
+  # before appending the session resolution and startup command. An extra Sway
+  # rule would not cancel the stock one that fullscreens untitled helpers.
+  steamSway = pkgs.runCommand "wolf-steam-sway.conf" {
+    src = pkgs.fetchurl {
+      url = "https://raw.githubusercontent.com/games-on-whales/gow/edf2fd0634a7d65ec595c82fafdff4e7e4051997/images/base-app/build-fedora/configs/sway/config";
+      hash = "sha256-BVFVPkNXbyIzMDHeq8CvKj1vYkppCS4VhVqYSfyhLVI=";
+    };
+  } ''
+    substitute "$src" "$out" --replace-fail \
+      'for_window [class="steam_app_.*"] fullscreen enabled' \
+      'for_window [class="steam_app_.*" title="."] fullscreen enabled'
+  '';
+  swayArgs = lib.escapeShellArgs [ seed "/var/lib/wolf/cfg/config.toml" "/var/lib/wolf/steam-sway.conf" ];
   # Arguments of the script that lends the desktop Steam library read-only.
   shareArgs = lib.escapeShellArgs [ cfg.desktopSteam "/var/lib/wolf" seed "/var/lib/wolf/cfg/config.toml" socket ];
   # Listed clients are admitted ahead of nixos-fw; iptables stops at the
@@ -118,6 +132,11 @@ in {
         install -d -m 0700 /var/lib/wolf/cfg
         ${pkgs.bash}/bin/bash ${./wolf/init.sh} ${seed} /var/lib/wolf/cfg
         ${pkgs.python3}/bin/python3 ${../../scripts/wolf-migrate-images.py} ${seed} /var/lib/wolf/cfg/config.toml
+        # A stable Docker source survives store GC. Mode 0644 lets the launcher's
+        # plain cp produce a writable private config even on the first session.
+        install -m 0644 ${steamSway} /var/lib/wolf/steam-sway.conf
+        ${pkgs.python3}/bin/python3 ${../../scripts/wolf-share-library.py} --sway ${swayArgs} \
+          || echo 'wolf: could not configure the Steam Sway template' >&2
         # Lending is optional: a refusal must not keep Wolf from starting.
         ${lib.optionalString (cfg.desktopSteam != null) ''
           ${pkgs.python3}/bin/python3 ${../../scripts/wolf-share-library.py} ${shareArgs} \
@@ -126,6 +145,14 @@ in {
         for image in ${lib.escapeShellArgs apps}; do
           docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
         done
+      '';
+      # Withdraw the bind before a previous generation takes over. ExecStopPost
+      # also runs after a failed start; never edit a still-running broker's file.
+      postStop = ''
+        if test -f /var/lib/wolf/cfg/config.toml && ! test -L /var/lib/wolf/cfg/config.toml \
+            && running=$(docker ps -q --filter 'name=^/wolf$') && test -z "$running"; then
+          ${pkgs.python3}/bin/python3 ${../../scripts/wolf-share-library.py} --remove-sway ${swayArgs}
+        fi
       '';
       # Only the broker sees udev and the Docker socket. Wolf injects each
       # session's own display, audio sink and input devices into its runner.
