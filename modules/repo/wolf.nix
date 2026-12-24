@@ -22,9 +22,8 @@ let
   chain = "WOLF_STREAM";
   stream = proto: ports:
     lib.concatMapStringsSep "\n" (client:
-      'iptables -w -A ${chain} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg client} -p ${proto} -m multiport --dports ${ports} -j ACCEPT'
-    ) cfg.clients
-    + ''
+      "iptables -w -A ${chain} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg client} -p ${proto} -m multiport --dports ${ports} -j ACCEPT"
+    ) cfg.clients + "\n" + ''
       ip46tables -w -A ${chain} ! -i lo -m limit --limit 6/min --limit-burst 8 -j LOG --log-level warning --log-prefix "wolf-stream-drop "
       ip46tables -w -A ${chain} ! -i lo -p ${proto} -m multiport --dports ${ports} -j DROP
     '';
