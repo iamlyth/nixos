@@ -12,15 +12,22 @@ let
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";
-  # The TV is admitted ahead of nixos-fw and every other ordinary-network
-  # source is dropped. The Tailscale network is not restricted: this host
-  # already trusts it, and Tailscale's own chain accepts it first regardless.
-  # The firewall flushes and re-runs this on every reload; stop removes it.
+  # Listed clients are admitted ahead of nixos-fw; iptables stops at the
+  # first matching rule, so the admits come before the drop. Every other
+  # ordinary-network source is dropped and a rate-limited sample is logged
+  # with its source address. The Tailscale network is not restricted: this
+  # host already trusts it, and Tailscale's own chain accepts it first
+  # regardless. The firewall flushes and re-runs this on every reload; stop
+  # removes it.
   chain = "WOLF_STREAM";
-  stream = proto: ports: ''
-    ip46tables -w -A ${chain} ! -i lo -p ${proto} -m multiport --dports ${ports} -j DROP
-    iptables -w -A ${chain} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg cfg.client} -p ${proto} -m multiport --dports ${ports} -j ACCEPT
-  '';
+  stream = proto: ports:
+    lib.concatMapStringsSep "\n" (client:
+      'iptables -w -A ${chain} -i ${lib.escapeShellArg cfg.interface} -s ${lib.escapeShellArg client} -p ${proto} -m multiport --dports ${ports} -j ACCEPT'
+    ) cfg.clients
+    + ''
+      ip46tables -w -A ${chain} ! -i lo -m limit --limit 6/min --limit-burst 8 -j LOG --log-level warning --log-prefix "wolf-stream-drop "
+      ip46tables -w -A ${chain} ! -i lo -p ${proto} -m multiport --dports ${ports} -j DROP
+    '';
   service = name: image: {
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
@@ -51,7 +58,10 @@ let
 in {
   options.wolfmodule = {
     enable = lib.mkEnableOption "isolated Wolf gaming sessions and local Wolf Den";
-    client = lib.mkOption { type = lib.types.str; description = "Allowed Moonlight client IPv4 address"; };
+    clients = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      description = "Moonlight clients allowed on the LAN interface, as IPv4 addresses or ranges";
+    };
     interface = lib.mkOption { type = lib.types.str; description = "LAN ingress interface"; };
   };
 

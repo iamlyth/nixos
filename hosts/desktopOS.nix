@@ -235,7 +235,12 @@
   # gaming
   wolfmodule = {
     enable = true;
-    client = "10.23.30.10";
+    # Temporary while diagnosing pairing: the TV's whole network segment and
+    # the Hermes LXC (10.23.10.18) may connect. Restore to [ "10.23.30.10" ].
+    clients = [
+      "10.23.30.0/24"
+      "10.23.10.18"
+    ];
     interface = "enp191s0";
   };
   programs.steam = {
