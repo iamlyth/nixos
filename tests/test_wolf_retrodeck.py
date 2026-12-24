@@ -1,5 +1,7 @@
 """Run with the same tomlkit dependency as the Wolf service."""
 import json
+import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -109,13 +111,56 @@ class RetrodeckTest(unittest.TestCase):
         self.assertFalse(own.is_symlink())
         self.assertEqual((own / 'cover').read_text(), 'private')
 
+    def test_launcher_requires_privilege_drop_before_opening_the_profile(self):
+        if os.geteuid() and 'NoNewPrivs:\t1' in Path('/proc/self/status').read_text():
+            self.skipTest('test process already has no-new-privileges')
+        home = self.library.parent / 'runner'
+        home.mkdir()
+        result = subprocess.run(['bash', '-ec', 'source "$1"; launcher',
+                                 'test', WOLF / 'retrodeck.sh'], env={'HOME': str(home)},
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unsafe session privileges', result.stderr)
+        self.assertFalse((home / '.wolf-retrodeck.lock').exists())
+
+    def test_sysfs_masks_include_only_present_thermal_paths(self):
+        masks = runpy.run_path(str(SCRIPT))['sysfs_masks']
+        cpus = self.library.parent / 'cpu'
+        (cpus / 'cpu0/thermal_throttle').mkdir(parents=True)
+        (cpus / 'cpu11/thermal_throttle').mkdir(parents=True)
+        (cpus / 'cpu8').mkdir()
+        (cpus / 'cpufreq/thermal_throttle').mkdir(parents=True)
+        self.assertEqual(set(masks(cpus)), {
+            '/sys/devices/virtual/powercap', '/sys/firmware',
+            str(cpus / 'cpu0/thermal_throttle'), str(cpus / 'cpu11/thermal_throttle'),
+        })
+
+    def retrodeck_host(self):
+        config = self.run_helper()
+        tv = next(profile for profile in config['profiles'] if profile['id'] == 'tv')
+        runner = next(a['runner'] for a in tv['apps'] if a['title'] == 'RetroDECK')
+        return json.loads(runner['base_create_json'])['HostConfig']
+
+    def test_private_proc_without_locked_submounts_keeps_sysfs_masks(self):
+        host = self.retrodeck_host()
+        # Docker reinstates the defaults for missing/null lists, not for [].
+        self.assertEqual(host.get('ReadonlyPaths'), [])
+        self.assertIn('/sys/firmware', host['MaskedPaths'])
+        self.assertIn('/sys/devices/virtual/powercap', host['MaskedPaths'])
+        self.assertTrue(all(path.startswith('/sys/') for path in host['MaskedPaths']))
+        self.assertEqual(host.get('PidMode', ''), '')
+        self.assertFalse(any(m['Source'] == '/proc' or m['Target'].startswith('/proc')
+                             for m in host['Mounts']))
+        self.assertNotIn('SYS_ADMIN', host['CapAdd'])
+
     def test_existing_pivot_rule_is_not_widened_or_duplicated(self):
         policy = json.loads(self.seccomp.read_text())
         policy['syscalls'].append({'names': ['pivot_root'], 'action': 'SCMP_ACT_ERRNO'})
         self.seccomp.write_text(json.dumps(policy))
-        runner = self.run_helper()['profiles'][1]['apps'][-1]['runner']
-        options = json.loads(runner['base_create_json'])['HostConfig']['SecurityOpt']
-        self.assertEqual(json.loads(options[-1].removeprefix('seccomp=')), policy)
+        options = self.retrodeck_host()['SecurityOpt']
+        applied = json.loads(options[-1].removeprefix('seccomp='))
+        pivot = [rule for rule in applied['syscalls'] if 'pivot_root' in rule['names']]
+        self.assertEqual(pivot, [policy['syscalls'][-1]])
 
     def test_reject_permissive_profile_without_changing_steam(self):
         before = self.config.read_bytes()
@@ -168,11 +213,18 @@ name = 'TV'
         self.assertEqual(nnp, 'no-new-privileges:true')
         self.assertTrue(policy.startswith('seccomp={'))
         applied = json.loads(policy.removeprefix('seccomp='))
-        self.assertEqual(applied['syscalls'].pop(), {
-            'names': ['pivot_root'], 'action': 'SCMP_ACT_ALLOW',
-            'includes': {'caps': ['CAP_SYS_ADMIN']},
+        base = json.loads(self.seccomp.read_text())
+        extra = applied['syscalls'][len(base['syscalls']):]
+        del applied['syscalls'][len(base['syscalls']):]
+        self.assertEqual(applied, base)
+        self.assertTrue(all(rule['action'] == 'SCMP_ACT_ALLOW' for rule in extra))
+        allowed = {name: rule.get('args') for rule in extra for name in rule['names']}
+        ns = os.CLONE_NEWUSER | os.CLONE_NEWNS
+        self.assertEqual(allowed, {
+            'mount': None, 'mount_setattr': None, 'pivot_root': None, 'umount2': None,
+            'clone': [{'index': 0, 'op': 'SCMP_CMP_MASKED_EQ', 'value': ns, 'valueTwo': ns}],
+            'unshare': [{'index': 0, 'op': 'SCMP_CMP_EQ', 'value': os.CLONE_NEWUSER}],
         })
-        self.assertEqual(applied, json.loads(self.seccomp.read_text()))
         self.assertEqual(host['NetworkMode'], 'none')
         self.assertIn('NET_ADMIN', host['CapAdd'])  # fake-udev hotplug in this netns
         self.assertEqual(host['IpcMode'], 'private')

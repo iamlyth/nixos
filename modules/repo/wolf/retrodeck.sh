@@ -30,6 +30,15 @@ prepare_content() {
 }
 
 launcher() {
+    # Docker's procfs submounts are absent. Fail closed if GoW did not drop
+    # privileges before handing the session to us.
+    local status="/proc/$$/status"
+    if (( EUID == 0 )) || [[ -w /proc/sysrq-trigger ]] ||
+        ! grep -Eq '^CapEff:[[:space:]]+0+$' "$status" ||
+        ! grep -Eq '^NoNewPrivs:[[:space:]]+1$' "$status"; then
+        echo 'wolf-retrodeck: unsafe session privileges; refusing to start' >&2
+        exit 1
+    fi
     umask 077
     exec 9>"$HOME/.wolf-retrodeck.lock"
     flock -n 9 || { echo 'RetroDECK is already running; join its lobby' >&2; exit 1; }

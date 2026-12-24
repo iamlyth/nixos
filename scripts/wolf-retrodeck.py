@@ -22,19 +22,41 @@ def retrodeck_seccomp(source):
     profile = json.loads(source.read_text())
     if profile.get('defaultAction') != 'SCMP_ACT_ERRNO' or not profile.get('syscalls'):
         sys.exit('wolf-retrodeck: expected a default-deny Docker seccomp profile')
+    # Let unprivileged Bubblewrap build its own namespaces without giving
+    # the outer runner SYS_ADMIN (and the rest of Moby's admin syscall set).
+    mounts = ['mount', 'mount_setattr', 'umount2']
     if not any('pivot_root' in rule.get('names', []) for rule in profile['syscalls']):
-        profile['syscalls'].append({
-            'names': ['pivot_root'], 'action': 'SCMP_ACT_ALLOW',
-            'includes': {'caps': ['CAP_SYS_ADMIN']},
-        })
+        mounts.append('pivot_root')
+    namespaces = os.CLONE_NEWUSER | os.CLONE_NEWNS
+    profile['syscalls'].extend([
+        {'names': mounts, 'action': 'SCMP_ACT_ALLOW'},
+        {'names': ['clone'], 'action': 'SCMP_ACT_ALLOW', 'args': [
+            {'index': 0, 'op': 'SCMP_CMP_MASKED_EQ', 'value': namespaces, 'valueTwo': namespaces},
+        ]},
+        {'names': ['unshare'], 'action': 'SCMP_ACT_ALLOW', 'args': [
+            {'index': 0, 'op': 'SCMP_CMP_EQ', 'value': os.CLONE_NEWUSER},
+        ]},
+    ])
     return 'seccomp=' + json.dumps(profile, separators=(',', ':'))
+
+
+def sysfs_masks(cpus):
+    # Keep Moby 29.10.1's non-proc masks, including per-CPU thermal counters.
+    masks = ['/sys/devices/virtual/powercap', '/sys/firmware']
+    masks.extend(sorted(str(p) for p in cpus.glob('cpu[0-9]*/thermal_throttle')))
+    return masks
 
 
 def application(template, library, seccomp):
     app = tomllib.loads(template.read_text())
     runner = app['runner']
     create = json.loads(runner['base_create_json'])
-    create['HostConfig']['SecurityOpt'].append(retrodeck_seccomp(seccomp))
+    host = create['HostConfig']
+    host['SecurityOpt'].append(retrodeck_seccomp(seccomp))
+    # Locked mounts below Docker's private /proc block a nested procfs mount.
+    # Omission or null restores the Engine defaults.
+    host['ReadonlyPaths'] = []
+    host['MaskedPaths'] = sysfs_masks(Path('/sys/devices/system/cpu'))
     mounts = [bind('/var/lib/flatpak/app/net.retrodeck.retrodeck'),
               bind('/var/lib/flatpak/runtime'),
               bind('/var/lib/wolf/retrodeck.sh', '/opt/gow/launch-comp.sh')]
@@ -45,7 +67,7 @@ def application(template, library, seccomp):
         if not source.is_dir() or source.resolve() != source:
             sys.exit(f'wolf-retrodeck: missing directory or symlink: {source}')
         mounts.append(bind(source, '/mnt/' + target))
-    create['HostConfig']['Mounts'] = mounts
+    host['Mounts'] = mounts
     runner['base_create_json'] = json.dumps(create, separators=(',', ':'))
     return app
 
