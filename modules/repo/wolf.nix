@@ -12,10 +12,14 @@ let
   retrodeck = ./wolf/retrodeck.toml;
   retroImage = (builtins.fromTOML (builtins.readFile retrodeck)).runner.image;
   retroPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
+  # Use this host's pinned Engine policy without keeping Moby sources at runtime.
+  dockerSeccomp = pkgs.runCommandLocal "wolf-docker-default-seccomp.json" {} ''
+    cp ${docker.moby-src}/vendor/github.com/moby/profiles/seccomp/default.json "$out"
+  '';
   retroApp = action: lib.escapeShellArgs ([
     "${retroPython}/bin/python3" ../../scripts/wolf-retrodeck.py action
     "/var/lib/wolf/cfg/config.toml"
-  ] ++ lib.optionals (action == "add") [ retrodeck cfg.desktopRetrodeck ]);
+  ] ++ lib.optionals (action == "add") [ retrodeck cfg.desktopRetrodeck dockerSeccomp ]);
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
   socket = "/run/wolf-api/wolf.sock";

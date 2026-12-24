@@ -16,10 +16,25 @@ def bind(source, target=None):
             'ReadOnly': True, 'BindOptions': {'NonRecursive': True}}
 
 
-def application(template, library):
+def retrodeck_seccomp(source):
+    # The Engine API needs inline JSON, not the CLI's path to a profile.
+    # Bubblewrap uses pivot_root when Flatpak builds its private ld.so.cache.
+    profile = json.loads(source.read_text())
+    if profile.get('defaultAction') != 'SCMP_ACT_ERRNO' or not profile.get('syscalls'):
+        sys.exit('wolf-retrodeck: expected a default-deny Docker seccomp profile')
+    if not any('pivot_root' in rule.get('names', []) for rule in profile['syscalls']):
+        profile['syscalls'].append({
+            'names': ['pivot_root'], 'action': 'SCMP_ACT_ALLOW',
+            'includes': {'caps': ['CAP_SYS_ADMIN']},
+        })
+    return 'seccomp=' + json.dumps(profile, separators=(',', ':'))
+
+
+def application(template, library, seccomp):
     app = tomllib.loads(template.read_text())
     runner = app['runner']
     create = json.loads(runner['base_create_json'])
+    create['HostConfig']['SecurityOpt'].append(retrodeck_seccomp(seccomp))
     mounts = [bind('/var/lib/flatpak/app/net.retrodeck.retrodeck'),
               bind('/var/lib/flatpak/runtime'),
               bind('/var/lib/wolf/retrodeck.sh', '/opt/gow/launch-comp.sh')]
@@ -88,9 +103,9 @@ def update(config, desired):
 
 if __name__ == '__main__':
     match sys.argv[1:]:
-        case ['add', path, template, library]:
-            update(Path(path), application(Path(template), Path(library)))
+        case ['add', path, template, library, seccomp]:
+            update(Path(path), application(Path(template), Path(library), Path(seccomp)))
         case ['remove', path]:
             update(Path(path), None)
         case _:
-            sys.exit('usage: wolf-retrodeck.py add CONFIG TEMPLATE LIBRARY | remove CONFIG')
+            sys.exit('usage: wolf-retrodeck.py add CONFIG TEMPLATE LIBRARY SECCOMP | remove CONFIG')

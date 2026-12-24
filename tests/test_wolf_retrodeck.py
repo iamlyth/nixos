@@ -20,6 +20,12 @@ class RetrodeckTest(unittest.TestCase):
         self.library = base / 'Retro library'
         for folder in ['roms', 'bios', 'ES-DE/downloaded_media', 'saves', 'states', 'storage']:
             (self.library / folder).mkdir(parents=True)
+        self.seccomp = base / 'default.json'
+        self.seccomp.write_text(json.dumps({
+            'defaultAction': 'SCMP_ACT_ERRNO', 'defaultErrnoRet': 1,
+            'syscalls': [{'names': ['mount'], 'action': 'SCMP_ACT_ALLOW',
+                          'includes': {'caps': ['CAP_SYS_ADMIN']}}],
+        }))
         self.config = base / 'config.toml'
         seed = (WOLF / 'seed.toml').read_text()
         self.config.write_text(seed.replace('id = "tv"', "id = 'tv'").replace(
@@ -31,7 +37,7 @@ class RetrodeckTest(unittest.TestCase):
         self.assertTrue(SCRIPT.is_file(), 'No helper to update the existing TV profile')
         args = [sys.executable, SCRIPT, action, self.config]
         if action == 'add':
-            args.extend([WOLF / 'retrodeck.toml', self.library])
+            args.extend([WOLF / 'retrodeck.toml', self.library, self.seccomp])
         result = subprocess.run(args, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return tomllib.loads(self.config.read_text())
@@ -103,6 +109,20 @@ class RetrodeckTest(unittest.TestCase):
         self.assertFalse(own.is_symlink())
         self.assertEqual((own / 'cover').read_text(), 'private')
 
+    def test_existing_pivot_rule_is_not_widened_or_duplicated(self):
+        policy = json.loads(self.seccomp.read_text())
+        policy['syscalls'].append({'names': ['pivot_root'], 'action': 'SCMP_ACT_ERRNO'})
+        self.seccomp.write_text(json.dumps(policy))
+        runner = self.run_helper()['profiles'][1]['apps'][-1]['runner']
+        options = json.loads(runner['base_create_json'])['HostConfig']['SecurityOpt']
+        self.assertEqual(json.loads(options[-1].removeprefix('seccomp=')), policy)
+
+    def test_reject_permissive_profile_without_changing_steam(self):
+        before = self.config.read_bytes()
+        self.seccomp.write_text('{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[]}')
+        self.run_helper(ok=False)
+        self.assertEqual(self.config.read_bytes(), before)
+
     def test_abrupt_stop_then_disabled_start_without_a_library(self):
         before = tomllib.loads(self.config.read_text())
         self.run_helper()
@@ -144,7 +164,15 @@ name = 'TV'
         self.assertEqual(runner['devices'] + runner['ports'] + runner['mounts'], [])
         host = json.loads(runner['base_create_json'])['HostConfig']
         self.assertFalse(host['Privileged'])
-        self.assertEqual(host['SecurityOpt'], ['no-new-privileges:true'])
+        nnp, policy = host['SecurityOpt']
+        self.assertEqual(nnp, 'no-new-privileges:true')
+        self.assertTrue(policy.startswith('seccomp={'))
+        applied = json.loads(policy.removeprefix('seccomp='))
+        self.assertEqual(applied['syscalls'].pop(), {
+            'names': ['pivot_root'], 'action': 'SCMP_ACT_ALLOW',
+            'includes': {'caps': ['CAP_SYS_ADMIN']},
+        })
+        self.assertEqual(applied, json.loads(self.seccomp.read_text()))
         self.assertEqual(host['NetworkMode'], 'none')
         self.assertIn('NET_ADMIN', host['CapAdd'])  # fake-udev hotplug in this netns
         self.assertEqual(host['IpcMode'], 'private')
