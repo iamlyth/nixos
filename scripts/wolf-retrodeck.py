@@ -46,6 +46,10 @@ def update(config, desired):
     if config.is_symlink() or not config.is_file():
         sys.exit('wolf-retrodeck: expected a regular config file')
     text = config.read_text()
+    # Wolf's toml++ omits the final newline. Without it tomlkit can append
+    # [[profiles.apps]] directly to the previous runner's last value.
+    if not text.endswith('\n'):
+        text += '\n'
     document = tomlkit.parse(text)
     expected = tomllib.loads(text)
     apps = tv_apps(expected)

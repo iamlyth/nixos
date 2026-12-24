@@ -109,6 +109,29 @@ class RetrodeckTest(unittest.TestCase):
         self.library.rename(self.library.with_name('offline'))
         self.assertEqual(self.run_helper('remove'), before)
 
+    def test_tv_last_without_final_newline_after_wolf_save(self):
+        # toml++ sorts the profiles after gstreamer and omits the final LF.
+        self.config.write_text("""[[paired_clients]]
+name = 'paired'
+
+[[profiles]]
+id = 'tv'
+name = 'TV'
+
+    [[profiles.apps]]
+    title = 'Steam'
+
+        [profiles.apps.runner]
+        mounts = ['/games:/games:ro']
+        name = 'WolfSteam'
+        type = 'docker'""")
+        before = tomllib.loads(self.config.read_text())
+        after = self.run_helper()
+        self.assertEqual(after['profiles'][0]['apps'].pop()['title'], 'RetroDECK')
+        self.assertEqual(after, before)
+        self.config.write_text(self.config.read_text().rstrip('\n'))
+        self.assertEqual(self.run_helper('remove'), before)
+
     def test_existing_tv_gets_one_isolated_app_and_clean_rollback(self):
         before = tomllib.loads(self.config.read_text())
         config = self.run_helper()
