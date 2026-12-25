@@ -53,7 +53,7 @@ WRITABLE = ['saves', 'bios/xbox_hdd.qcow2']
 # Reproduce the desktop's library paths, not its home. Absolute references in
 # shared collections, emulator storage and symlinks work in both directions.
 LIVE = [*WRITABLE, 'states', 'storage', 'ES-DE/gamelists', 'ES-DE/collections']
-LENT = ['roms', 'bios', 'ES-DE/downloaded_media', 'ES-DE/themes', 'ES-DE/custom_systems',
+LENT = ['roms', 'bios', 'ps3 games', 'ES-DE/downloaded_media', 'ES-DE/themes', 'ES-DE/custom_systems',
         'ES-DE/scripts', 'ES-DE/screensavers', 'shaders', 'mods', 'texture_packs', 'cheats',
         'borders', 'videos']
 REQUIRED = {'roms', 'bios', 'saves', 'states', 'storage', 'ES-DE/gamelists', 'ES-DE/collections'}

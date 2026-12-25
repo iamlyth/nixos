@@ -191,6 +191,27 @@ class RetrodeckTest(unittest.TestCase):
         return app
 
     @private_mounts
+    def test_shared_profile_lends_optional_ps3_disc_folder_read_only(self):
+        self.desktop_profile()
+        discs = self.library / 'ps3 games'
+        host = self.retrodeck_host(share='profile')
+        self.assertNotIn(str(discs), {m['Target'] for m in host['Mounts']})
+        self.run_helper('unpin')
+
+        discs.mkdir()
+        host = self.retrodeck_host(share='profile')
+        mounts = [m for m in host['Mounts'] if m['Target'] == str(discs)]
+        self.assertEqual(len(mounts), 1)
+        mount = mounts[0]
+        self.assertTrue(mount['ReadOnly'])
+        self.assertTrue(mount['BindOptions']['NonRecursive'])
+        source = Path(mount['Source'])
+        self.assertEqual(source.parent, self.pins)
+        self.assertTrue(source.samefile(discs))
+        self.run_helper('unpin')
+        self.assertFalse(source.samefile(discs))
+
+    @private_mounts
     def test_profile_sharing_pins_only_selected_trees_without_tv_setup(self):
         app = self.desktop_profile()
         (self.library / 'screenshots').mkdir()
