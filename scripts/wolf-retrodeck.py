@@ -50,6 +50,14 @@ def sysfs_masks(cpus):
 
 
 WRITABLE = ['saves', 'bios/xbox_hdd.qcow2']
+# Reproduce the desktop's library paths, not its home. Absolute references in
+# shared collections, emulator storage and symlinks work in both directions.
+LIVE = [*WRITABLE, 'states', 'storage', 'ES-DE/gamelists', 'ES-DE/collections']
+LENT = ['roms', 'bios', 'ES-DE/downloaded_media', 'ES-DE/themes', 'ES-DE/custom_systems',
+        'ES-DE/scripts', 'ES-DE/screensavers', 'shaders', 'mods', 'texture_packs', 'cheats',
+        'borders', 'videos']
+REQUIRED = {'roms', 'bios', 'saves', 'states', 'storage', 'ES-DE/gamelists', 'ES-DE/collections'}
+PIN_NAMES = [Path(s).name for s in LIVE + LENT] + ['config', 'data']
 
 
 def pin_root(path):
@@ -57,7 +65,7 @@ def pin_root(path):
     info = root.lstat()
     if (not stat.S_ISDIR(info.st_mode) or root.resolve() != root
             or info.st_uid != os.geteuid() or info.st_mode & 0o077
-            or any((root / Path(name).name).is_symlink() for name in WRITABLE)):
+            or any((root / name).is_symlink() for name in PIN_NAMES)):
         sys.exit(f'wolf-retrodeck: unsafe pin directory: {root}')
     return root
 
@@ -104,8 +112,8 @@ def pin(source, dest, directory):
 
 def unpin(root):
     # Leave the empty, private placeholders alone; never delete mounted data.
-    for name in WRITABLE:
-        dest = root / Path(name).name
+    for name in PIN_NAMES:
+        dest = root / name
         if dest.exists() and mounted(dest):
             subprocess.run(['umount', '--no-canonicalize', '--internal-only', dest], check=True)
 
@@ -147,7 +155,30 @@ def profile_mounts(library, tv, pins):
     return mounts
 
 
-def application(template, library, seccomp, tv, pins):
+def shared_mounts(library, pins, runner, host):
+    if (not library.is_absolute() or library.name != 'retrodeck'
+            or library.parent in (Path('/'), Path('/home/retro')) or '..' in library.parts):
+        sys.exit('wolf-retrodeck: expected a separate desktop ~/retrodeck')
+    # A distinct Wolf state folder leaves the old TV config, BIOS and saves intact.
+    runner['name'] = 'WolfRetroDECKShared'
+    runner['env'].append(f'WOLF_RD_LIBRARY={library}')
+    # A private parent for transient folders (logs, backups). Only the mounts
+    # below survive. GoW runs the session as uid 1000.
+    host['Tmpfs'] = {str(library): 'uid=1000,gid=1000,mode=0700,nosuid,nodev,size=256m'}
+    mounts = [bind('/var/lib/wolf/retrodeck-profile.py', '/opt/gow/retrodeck-profile.py')]
+    app = library.parent / '.var/app/net.retrodeck.retrodeck'
+    for name in ('config', 'data'):
+        mounts.append(bind(pin(app / name, pins / name, True), '/mnt/desktop/' + name))
+    for name in LENT + LIVE:
+        path = library / name
+        if name not in REQUIRED and not path.exists() and not path.is_symlink():
+            continue
+        origin = pin(path, pins / path.name, name != 'bios/xbox_hdd.qcow2')
+        mounts.append(bind(origin, str(path), writable=name in LIVE))
+    return mounts
+
+
+def application(template, library, seccomp, tv, pins, shared=False):
     app = tomllib.loads(template.read_text())
     runner = app['runner']
     create = json.loads(runner['base_create_json'])
@@ -160,14 +191,17 @@ def application(template, library, seccomp, tv, pins):
     mounts = [bind('/var/lib/flatpak/app/net.retrodeck.retrodeck'),
               bind('/var/lib/flatpak/runtime'),
               bind('/var/lib/wolf/retrodeck.sh', '/opt/gow/launch-comp.sh')]
-    for folder, target in [('roms', 'roms'), ('bios', 'bios'), ('ES-DE/downloaded_media', 'media')]:
-        source = library / folder
-        if target == 'media' and not source.exists():
-            continue
-        if not source.is_dir() or source.resolve() != source:
-            sys.exit(f'wolf-retrodeck: missing directory or symlink: {source}')
-        mounts.append(bind(source, '/mnt/' + target))
-    host['Mounts'] = mounts + profile_mounts(library, tv, pins)
+    if shared:
+        host['Mounts'] = mounts + shared_mounts(library, pins, runner, host)
+    else:
+        for folder, target in [('roms', 'roms'), ('bios', 'bios'), ('ES-DE/downloaded_media', 'media')]:
+            source = library / folder
+            if target == 'media' and not source.exists():
+                continue
+            if not source.is_dir() or source.resolve() != source:
+                sys.exit(f'wolf-retrodeck: missing directory or symlink: {source}')
+            mounts.append(bind(source, '/mnt/' + target))
+        host['Mounts'] = mounts + profile_mounts(library, tv, pins)
     runner['base_create_json'] = json.dumps(create, separators=(',', ':'))
     return app
 
@@ -191,7 +225,9 @@ def update(config, desired):
     expected = tomllib.loads(text)
     apps = tv_apps(expected)
     matches = [i for i, app in enumerate(apps) if app['title'] == 'RetroDECK'
-               or app['runner'].get('name') == 'WolfRetroDECK']
+               or app['runner'].get('name') in ('WolfRetroDECK', 'WolfRetroDECKShared')]
+    if len(matches) > 1:
+        sys.exit('wolf-retrodeck: multiple matching apps; check the TV profile')
     if matches:
         index, = matches
         old = apps[index]
@@ -220,21 +256,23 @@ def update(config, desired):
             os.replace(tmp.name, config)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
-    print('wolf-retrodeck:', 'registered' if desired else 'withdrew', 'tv/WolfRetroDECK')
+    name = (desired or old)['runner']['name']
+    print('wolf-retrodeck:', 'registered' if desired else 'withdrew', f'tv/{name}')
 
 
 if __name__ == '__main__':
     match sys.argv[1:]:
         case ['add', path, template, library, seccomp, *flags] if not flags or (
-                len(flags) == 2 and flags[0] == '--share-saves'):
+                len(flags) == 2 and flags[0] in ('--share-saves', '--share-profile')):
             config = Path(path)
             tv = config.parent.parent / 'profile-data/tv/WolfRetroDECK/retrodeck'
             pins = pin_root(flags[1]) if flags else None
-            update(config, application(Path(template), Path(library), Path(seccomp), tv, pins))
+            update(config, application(Path(template), Path(library), Path(seccomp), tv, pins,
+                                       shared=flags[:1] == ['--share-profile']))
         case ['remove', path]:
             update(Path(path), None)
         case ['unpin', path]:
             unpin(pin_root(path))
         case _:
             sys.exit('usage: wolf-retrodeck.py add CONFIG TEMPLATE LIBRARY SECCOMP '
-                     '[--share-saves PIN_DIR] | remove CONFIG | unpin PIN_DIR')
+                     '[--share-saves PIN_DIR | --share-profile PIN_DIR] | remove CONFIG | unpin PIN_DIR')

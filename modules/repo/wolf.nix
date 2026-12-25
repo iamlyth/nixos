@@ -20,7 +20,9 @@ let
   retroCmd = [ "${retroPython}/bin/python3" ../../scripts/wolf-retrodeck.py ];
   retroApp = action: lib.escapeShellArgs (retroCmd ++ [ action "/var/lib/wolf/cfg/config.toml" ]
     ++ lib.optionals (action == "add") [ retrodeck cfg.desktopRetrodeck dockerSeccomp ]
-    ++ lib.optionals (action == "add" && cfg.shareRetrodeckSaves) [ "--share-saves" retroPins ]);
+    ++ lib.optionals (action == "add" && (cfg.shareRetrodeckProfile || cfg.shareRetrodeckSaves)) [
+      (if cfg.shareRetrodeckProfile then "--share-profile" else "--share-saves") retroPins
+    ]);
   unpin = lib.escapeShellArgs (retroCmd ++ [ "unpin" retroPins ]);
   tcp = "47984,47989,48010";
   udp = "47999,48100,48200";
@@ -97,6 +99,8 @@ in {
       example = "/home/alice/.local/share/Steam/steamapps";
       description = "Desktop Steam library (its steamapps folder) lent to the streamed Steam read-only";
     };
+    shareRetrodeckProfile = lib.mkEnableOption
+      "desktop RetroDECK library, saves and derived preferences with independent TV input";
     shareRetrodeckSaves = lib.mkEnableOption
       "writable RetroDECK saves and xemu disk for sequential desktop and TV use";
     desktopRetrodeck = lib.mkOption {
@@ -108,6 +112,8 @@ in {
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      { assertion = !cfg.shareRetrodeckProfile || (cfg.desktopRetrodeck != null && !cfg.shareRetrodeckSaves);
+        message = "Choose one RetroDECK sharing mode; profile sharing already includes saves."; }
       { assertion = config.networking.firewall.enable && !config.networking.nftables.enable;
         message = "Wolf's source filters require the NixOS iptables firewall."; }
       { assertion = !config.services.sunshine.enable;
@@ -176,6 +182,7 @@ in {
           if test -d /var/lib/flatpak/app/net.retrodeck.retrodeck/current/active/files \
               && test -d /var/lib/flatpak/runtime \
               && install -m 0644 ${./wolf/retrodeck.sh} /var/lib/wolf/retrodeck.sh \
+              && install -m 0644 ${./wolf/retrodeck-profile.py} /var/lib/wolf/retrodeck-profile.py \
               && (timeout 10s docker image inspect ${retroImage} >/dev/null 2>&1 \
                   || timeout -k 10s 5m docker pull ${retroImage}) \
               && ${unpin} \

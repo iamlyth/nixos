@@ -29,6 +29,16 @@ prepare_content() {
     fi
 }
 
+lock_profile() {
+    # Both launchers lock the same directory inode, even across the bind mount.
+    if [[ -n ${WOLF_RD_LIBRARY:-} ]]; then
+        exec 9<"$WOLF_RD_LIBRARY/saves"
+    else
+        exec 9>"$HOME/.wolf-retrodeck.lock"
+    fi
+    flock -n 9 || { echo 'RetroDECK is already running; quit or join its lobby' >&2; exit 1; }
+}
+
 launcher() {
     # Docker's procfs submounts are absent. Fail closed if GoW did not drop
     # privileges before handing the session to us.
@@ -40,12 +50,15 @@ launcher() {
         exit 1
     fi
     umask 077
-    exec 9>"$HOME/.wolf-retrodeck.lock"
-    flock -n 9 || { echo 'RetroDECK is already running; join its lobby' >&2; exit 1; }
+    lock_profile
     test -S "${XDG_RUNTIME_DIR:?}/${WAYLAND_DISPLAY:?}"
     test -S "${PULSE_SERVER:?}"
     flatpak info --system --show-runtime net.retrodeck.retrodeck
-    prepare_content /mnt/roms /mnt/bios /mnt/media
+    if [[ -n ${WOLF_RD_LIBRARY:-} ]]; then
+        python3 -I -B /opt/gow/retrodeck-profile.py /mnt/desktop "$WOLF_RD_LIBRARY"
+    else
+        prepare_content /mnt/roms /mnt/bios /mnt/media
+    fi
     # No desktop session or DRM fallback. Use only Wolf's Wayland backend.
     export WLR_BACKENDS=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
     local config="$XDG_RUNTIME_DIR/retrodeck.sway"
@@ -63,10 +76,15 @@ EOF
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     trap 'swaymsg exit >/dev/null || true' EXIT
     test -n "${DISPLAY:?}"
-    extra=()
-    if [[ -d /mnt/media ]]; then extra+=(--filesystem=/mnt/media:ro); fi
-    flatpak run --system --nofilesystem=host:reset --filesystem=~/retrodeck \
-        --filesystem=/mnt/roms:ro --filesystem=/run/udev:ro "${extra[@]}" \
+    if [[ -n ${WOLF_RD_LIBRARY:-} ]]; then
+        # Explicitly export the target of the private ~/retrodeck link. The
+        # desktop config source is for the refresh only, never for Flatpak.
+        extra=("--filesystem=$WOLF_RD_LIBRARY" '--filesystem=~/retrodeck')
+    else
+        extra=('--filesystem=~/retrodeck' --filesystem=/mnt/roms:ro)
+        if [[ -d /mnt/media ]]; then extra+=(--filesystem=/mnt/media:ro); fi
+    fi
+    flatpak run --system --nofilesystem=host:reset --filesystem=/run/udev:ro "${extra[@]}" \
         --socket=x11 --nosocket=wayland --env=QT_QPA_PLATFORM=xcb \
         --socket=pulseaudio --env=PULSE_SINK="${PULSE_SINK:?}" --env=PULSE_SOURCE="${PULSE_SOURCE:?}" \
         net.retrodeck.retrodeck

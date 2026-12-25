@@ -64,7 +64,8 @@ class RetrodeckTest(unittest.TestCase):
         if action == 'add':
             args.extend([WOLF / 'retrodeck.toml', self.library, self.seccomp])
             if share:
-                args.extend(['--share-saves', self.pins])
+                flag = '--share-profile' if share == 'profile' else '--share-saves'
+                args.extend([flag, self.pins])
         # Never let a regression invoke mount on the host, even as root.
         env = None if getattr(self, 'isolated', False) else dict(os.environ, PATH='')
         result = subprocess.run(args, capture_output=True, text=True, env=env)
@@ -91,6 +92,7 @@ class RetrodeckTest(unittest.TestCase):
     def test_conflicting_app_and_missing_profile_are_not_overwritten(self):
         seed = self.config.read_text()
         for text in [seed.replace('title = "Steam"', 'title = "RetroDECK"'),
+                     seed.replace('name = "WolfSteam"', 'name = "WolfRetroDECKShared"'),
                      seed.replace("id = 'tv'", "id = 'other'")]:
             self.config.write_text(text)
             for action in ('add', 'remove'):
@@ -177,6 +179,64 @@ class RetrodeckTest(unittest.TestCase):
         tv = next(profile for profile in config['profiles'] if profile['id'] == 'tv')
         runner = next(a['runner'] for a in tv['apps'] if a['title'] == 'RetroDECK')
         return json.loads(runner['base_create_json'])['HostConfig']
+
+    def desktop_profile(self):
+        self.library = self.library.rename(self.library.parent / 'retrodeck')
+        for name in ('gamelists', 'collections', 'themes', 'custom_systems'):
+            (self.library / 'ES-DE' / name).mkdir()
+        app = self.library.parent / '.var/app/net.retrodeck.retrodeck'
+        (app / 'config/retrodeck').mkdir(parents=True)
+        (app / 'data').mkdir()
+        (self.library / 'bios/xbox_hdd.qcow2').write_text('desktop')
+        return app
+
+    @private_mounts
+    def test_profile_sharing_pins_only_selected_trees_without_tv_setup(self):
+        app = self.desktop_profile()
+        (self.library / 'screenshots').mkdir()
+        conf = self.run_helper(share='profile')
+        tv = next(p for p in conf['profiles'] if p['id'] == 'tv')
+        runner = next(a['runner'] for a in tv['apps'] if a['title'] == 'RetroDECK')
+        self.assertEqual(runner['name'], 'WolfRetroDECKShared')
+        self.assertIn(f'WOLF_RD_LIBRARY={self.library}', runner['env'])
+        host = json.loads(runner['base_create_json'])['HostConfig']
+        mounts = {m['Target']: m for m in host['Mounts']}
+        writable = {str(self.library / name) for name in (
+            'saves', 'states', 'storage', 'bios/xbox_hdd.qcow2', 'ES-DE/gamelists', 'ES-DE/collections')}
+        self.assertEqual({k for k, v in mounts.items() if not v['ReadOnly']}, writable)
+        for target in writable | {str(self.library / d) for d in (
+                'roms', 'bios', 'ES-DE/downloaded_media', 'ES-DE/themes', 'ES-DE/custom_systems')}:
+            src = Path(mounts[target]['Source'])
+            self.assertEqual(src.parent, self.pins)
+            self.assertTrue(src.samefile(target))
+        for name in ('config', 'data'):
+            source = mounts['/mnt/desktop/' + name]
+            self.assertTrue(source['ReadOnly'])
+            self.assertTrue((app / name).samefile(source['Source']))
+        self.assertNotIn(str(self.library), mounts)
+        self.assertFalse(self.tv.exists())
+        self.run_helper('unpin')
+        self.assertFalse(any(p.is_mount() for p in self.pins.iterdir()))
+        self.assertFalse((self.pins / 'states').samefile(self.library / 'states'))
+
+    def test_preflight_rejects_redirected_live_data_without_writing(self):
+        preflight = runpy.run_path(str(ROOT / 'scripts/wolf-check.py'))
+        self.assertIn('profile_paths', preflight)
+        check = preflight['profile_paths']
+        app = self.desktop_profile()
+        (app / 'config/retrodeck/.lock').touch()
+        (app / 'config/ES-DE/settings').mkdir(parents=True)
+        (app / 'config/ES-DE/settings/es_settings.xml').touch()
+        paths = {k + '_path': str(self.library / k) for k in ('saves', 'states', 'storage', 'bios', 'roms')}
+        paths['rd_home_path'] = str(self.library)
+        (app / 'config/retrodeck/retrodeck.json').write_text(json.dumps({'paths': paths}))
+        before = set(app.rglob('*'))
+        check(app, self.library)
+        self.assertEqual(before, set(app.rglob('*')))
+        (self.library / 'states').rmdir()
+        (self.library / 'states').symlink_to(self.library / 'storage')
+        with self.assertRaisesRegex(SystemExit, 'states'):
+            check(app, self.library)
 
     def initialized_tv(self):
         for data in (self.tv, self.library):

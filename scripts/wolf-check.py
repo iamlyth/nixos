@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -42,6 +43,16 @@ def xemu_status(bios, name):
     return f'found: {path.relative_to(bios)}'
 
 
+def profile_paths(app, data):
+    # Run the same path checks as GoW, without creating a profile or lock.
+    helper = Path(__file__).resolve().parents[1] / 'modules/repo/wolf/retrodeck-profile.py'
+    runpy.run_path(str(helper))['check_source'](app, data)
+    for name in ('saves', 'states', 'storage', 'ES-DE/gamelists', 'ES-DE/collections'):
+        path = data / name
+        if path.resolve() != path or not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+            sys.exit(f'Check {name}: need a writable real directory at {path}')
+
+
 def retrodeck():
     app = 'net.retrodeck.retrodeck'
     root = Path('/var/lib/flatpak')
@@ -58,27 +69,27 @@ def retrodeck():
     cfg = json.loads(conf.read_text())
     print('RetroDECK:', cfg.get('version'), deployment.resolve(), runtime)
     data = home / 'retrodeck'
+    profile = home / '.var/app' / app
+    profile_paths(profile, data)
+    print('Shared writes: saves, states, storage, ES-DE gamelists/collections, existing Xbox disk')
+    print('TV refresh source (read-only):', query('du', '-sh', str(profile / 'config'), str(profile / 'data')))
     for key, relative in [('roms', 'roms'), ('bios', 'bios'), ('downloaded_media', 'ES-DE/downloaded_media')]:
         source = data / relative
         if key == 'downloaded_media' and not source.exists():
-            print('No shared artwork directory; using private media')
+            print('No shared artwork directory; scrape on the desktop first')
             continue
         if cfg['paths'].get(key + '_path') != str(source) or not source.is_dir() or source.resolve() != source:
             sys.exit(f'Check {key}: expected a real directory at {source}')
         print('Read-only:', source)
-    for key, relative in [('saves', 'saves'), ('themes', 'ES-DE/themes')]:
-        source = data / relative
-        if cfg['paths'].get(key + '_path') != str(source) or source.resolve() != source:
-            sys.exit(f'Check {key}: nonstandard path or symlink; expected {source}')
-        if key == 'saves' and (not source.is_dir() or not os.access(source, os.R_OK | os.W_OK | os.X_OK)):
-            sys.exit(f'Check saves: need read, write and traversal permissions at {source}')
-        print(f'{key}:', source if source.is_dir() else 'not present')
+    themes = data / 'ES-DE/themes'
+    if themes.exists() and (themes.resolve() != themes or cfg['paths'].get('themes_path') != str(themes)):
+        sys.exit(f'Check themes: expected {themes}')
+    print('Read-only themes:', themes if themes.is_dir() else 'not present')
     for name in ('mcpx_1.0.bin', 'Complex.bin', 'xbox_hdd.qcow2'):
         status = xemu_status(data / 'bios', name)
         print('xemu', name, status)
         if not status.startswith('found:'):
             print('  Not ready for Xbox: resolve this before sharing Xbox progress.')
-    print('First-run BIOS copy:', query('du', '-sh', str(data / 'bios')))
     print(query('df', '-h', '/var/lib'))
 
 
