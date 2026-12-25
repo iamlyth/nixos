@@ -86,6 +86,18 @@ This is a custom integration, not an upstream Wolf preset. The image supplies Fl
 - `sudo journalctl -b -u wolf --no-pager | grep wolf-retrodeck` checks registration, not launch. While running, use `sudo docker ps --filter name=WolfRetroDECK`, `sudo docker logs -f <runner-name>` and `sudo docker inspect --format '{{json .Mounts}}' <runner-name>`. For short-lived failures start `sudo journalctl -fu wolf` before launching. Check particularly for missing runtime, `bwrap`, Xwayland and device errors. No change to Moonlight pairing or Den is needed.
 - Nix owns only the marked TV entry. Do not customize it in Den. A clean Wolf stop removes it without deleting profile data; starting re-adds it unless disabled (`desktopRetrodeck = null`) or prerequisites fail. A disabled startup also removes a marked entry left by a crash. An unmarked conflicting entry is not replaced. Tests: `uv run --no-project --with tomlkit python -B -m unittest discover -s tests`.
 
+#### Temporary configuration layout
+
+Open **TV → RetroDECK** in Wolf. Once ES-DE appears, run this from the repo on the desktop:
+
+```bash
+./scripts/wolf-retrodeck-setup.sh
+```
+
+The script uses `sudo` for Docker and runs Sway commands as `retro` in the active session. It gives the emulator its own tab and brings new Configurator dialogs forward. Click a window to focus it. **Ctrl+Shift+Space** toggles floating; **Alt+left-drag** moves a floating window and **Alt+right-drag** resizes it.
+
+Save your mappings in the emulator. Fully quitting RetroDECK clears the temporary layout; simply disconnecting Moonlight may leave the session running. No rebuild is needed.
+
 ## Acceptance checks before switching
 
 ```sh
