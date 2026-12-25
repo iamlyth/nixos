@@ -40,6 +40,19 @@ Loopback, the addresses listed in `wolfmodule.clients` when they arrive on `enp1
 
 **Den compatibility:** Use Den for pairing and inspection first. Do not edit the live TV profile or import default applications until a disposable profile edit has survived a restart. Wolf v2026.12 expects `video_producer_buffer_caps` in API app objects; the pinned Den app form omits it and its binding removes a profile before re-adding it.[18][19][20] This is a source-level risk, not a reproduced runtime failure. Use the stopped-service TOML procedure below for app edits.
 
+### One virtual controller type
+
+Wolf presents every Moonlight pad as a separate **Xbox One** controller, including co-op, Steam and RetroDECK. This does not remap local GNOME devices or rewrite emulator bindings. Xbox emulation trades away features such as DualSense touch and gyro. It cannot undo button swaps or shortcuts handled by Moonlight before transmission.[44]
+
+Before Wolf starts, the module sets `controllers_override` for all existing pairings. The list covers all 16 Moonlight slots without creating unused pads. After startup, `wolf-controllers.service` checks the result through Wolf's local API. A path unit triggers the same check on pairing and settings changes. Only differences are written. Wolf persists the overrides; disabling the helper alone won't clear them.[45][46]
+
+**New pairings:** Wolf creates the client before the path unit can update it. Wait for `verified Xbox` after pairing before the first launch. If you launched immediately, quit the session and start a new one rather than resuming: Wolf copies client settings at launch. Already paired clients need no wait after a rebuild. Check each client separately, then check co-op. Expect `Creating Xbox joypad` for each connected pad:[44][47]
+
+```sh
+sudo journalctl -b -u wolf-controllers --no-pager -n 8
+sudo journalctl -b -u wolf --no-pager | grep -E 'Creating .*joypad for controller' | tail -n 8
+```
+
 ### Steam fullscreen behavior
 
 Sway waits for a Steam window to have a title before forcing it fullscreen. This keeps untitled startup windows from taking over the screen. A game that never sets a window title can still request fullscreen itself.
@@ -60,7 +73,7 @@ Stop all lobbies before a rollback. A clean `systemctl stop wolf-den wolf` withd
 
 Wolf, not GNOME, creates the display and PulseAudio sink. The broker has Docker socket, udev and device access. Treat it and Wolf UI's management socket as privileged, **not** a VM security boundary. The gaming runner has no Docker/API socket, host login directory, physical inputs, desktop sound socket, X11 socket or GNOME Wayland mount. It uses a private IPC namespace and shares GPU compute, memory and video hardware.[8][10] Steam uses Sway inside its own session and starts Big Picture. A game exit should return to the virtual session or terminate it. Never add a host desktop runner, external Pulse server, host runtime, X11, PipeWire or physical device mount in Den.[9][11]
 
-- `/var/lib/wolf/cfg` contains writable config, cert and private key. The template is seeded once; pairing and Den changes are not replaced by rebuilds. Socket directories under `/run/wolf-api` and `/run/wolf-stream` are temporary.
+- `/var/lib/wolf/cfg` contains writable config, cert and private key. The template is seeded once. Rebuilds preserve pairings and Den changes except for the managed controller type. Socket directories under `/run/wolf-api` and `/run/wolf-stream` are temporary.
 - `/var/lib/wolf/profile-data/tv/WolfSteam` is the container home. This pinned launcher uses `profile-data/<profile id>/<runner name>`, **not** the docs' example spelling.[5][8] Steam lives under `.local/share/Steam`; login, manifests, prefixes, shader caches and saves are separate. Den's data and ASP.NET keys use `/var/lib/wolf-den`. Protect backups like credentials.[12] Den uses the local application data directory, explicitly set to `/app` for its database.[13]
 - `scripts/wolf-share-library.py` adds individual read-only game binds at `steamapps/common/<folder>` and copies their `appmanifest_<appid>.acf` records into the runner's own `steamapps`. New game mounts take effect on Wolf start; restart only when nobody is streaming. Refresh can update records only for games already mounted. Shared games use the desktop files even if a local copy exists. Update them on the desktop, never during remote play: a read-only bind is not a snapshot. Games that write into their install directory need a different layout.
 - **Steam Linux Runtime, Proton (including anti-cheat runtimes), Steamworks Shared, SteamVR and Steam Controller Configs stay private and writable.** Steam's `pressure-vessel` needs write access to the runtime's `files/.ref`. On upgrade Wolf removes the old generated tool mounts and stops copying tool manifests. Existing private installations and unrelated manifests stay in place. When no local files exist, a complete tool manifest identical to the previously shared desktop record moves into a `.wolf-withdrawn-*` backup directory under the runner's `steamapps`. Pending or different tool records are left alone. Steam may install missing tools on demand. If a private tool is incomplete, verify that tool in the streamed Steam client, not the shared game.
@@ -175,3 +188,7 @@ If all checks pass, persist with `sudo nixos-rebuild switch --flake .#desktopOS`
 [41] https://xemu.app/docs/snapshots/
 [42] https://github.com/RetroDECK/components/blob/fcd0d72995d7aa2e741e2753ac6914025b2ff1ac/es-de/component_prepare.sh
 [43] https://gitlab.com/es-de/emulationstation-de/-/blob/master/es-app/src/GamelistFileParser.cpp#L185-206
+[44] https://github.com/games-on-whales/wolf/blob/1794ab4444981d4e03f71ab729f3a1d2cafcdf4b/src/moonlight-server/control/input_handler.cpp#L57-L182
+[45] https://github.com/games-on-whales/wolf/blob/1794ab4444981d4e03f71ab729f3a1d2cafcdf4b/src/moonlight-server/api/endpoints.cpp#L550-L587
+[46] https://github.com/moonlight-stream/moonlight-common-c/blob/b9260364ceec3cdf41cd617aab11a7a0bdbdbc6c/src/InputStream.c#L15
+[47] https://github.com/games-on-whales/wolf/blob/1794ab4444981d4e03f71ab729f3a1d2cafcdf4b/src/moonlight-server/state/sessions.hpp#L72-L105

@@ -148,6 +148,7 @@ in {
 
     systemd.services.wolf = lib.mkMerge [ (service "wolf" wolf) {
       description = "Wolf virtual gaming sessions";
+      wants = [ "wolf-controllers.path" "wolf-controllers.service" ];
       path = [ pkgs.util-linux ];
       requires = [ "firewall.service" ];
       after = [ "systemd-udevd.service" ];
@@ -160,6 +161,11 @@ in {
         test -f /etc/udev/rules.d/85-wolf.rules
         install -d -m 0700 /var/lib/wolf/cfg
         ${pkgs.bash}/bin/bash ${./wolf/init.sh} ${seed} /var/lib/wolf/cfg
+        # Wolf snapshots settings at launch, even before postStart returns.
+        # Prepare existing pairings offline, never against a surviving broker.
+        running=$(docker ps -q --filter 'name=^/wolf$')
+        test -z "$running" || { echo 'Wolf is still running; refusing to edit its config' >&2; exit 1; }
+        ${retroPython}/bin/python3 -I -B ${../../scripts/wolf-controllers.py} --prepare /var/lib/wolf/cfg/config.toml
         ${pkgs.python3}/bin/python3 ${../../scripts/wolf-migrate-images.py} ${seed} /var/lib/wolf/cfg/config.toml
         # A stable Docker source survives store GC. Mode 0644 lets the launcher's
         # plain cp produce a writable private config even on the first session.
@@ -227,6 +233,30 @@ in {
           --unix-socket ${socket} http://localhost/api/v1/profiles -o /dev/null
       '';
     } ];
+
+    # Pairing and settings edits close config.toml after updating the broker.
+    # Watch for changes, but let Wolf itself write the file through its API.
+    systemd.paths.wolf-controllers = {
+      description = "Watch for paired Wolf clients and controller settings changes";
+      partOf = [ "wolf.service" ];
+      pathConfig.PathChanged = "/var/lib/wolf/cfg/config.toml";
+    };
+    systemd.services.wolf-controllers = {
+      description = "Present all Moonlight controllers as Xbox pads";
+      partOf = [ "wolf.service" ];
+      requisite = [ "wolf.service" ];
+      after = [ "wolf.service" ];
+      before = [ "wolf-den.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.python3}/bin/python3 -I -B ${../../scripts/wolf-controllers.py} ${socket}";
+        Restart = "on-failure";
+        RestartSec = 2;
+        TimeoutStartSec = 30;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        NoNewPrivileges = true;
+      };
+    };
 
     # Only the entries directly inside the library folder are watched, which
     # is where Steam keeps the install records.
