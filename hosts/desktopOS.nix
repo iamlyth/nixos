@@ -87,6 +87,9 @@
   users.defaultUserShell = pkgs.zsh;
 
   # # # AI
+  # Temporary Vulkan pin (NixOS/nixpkgs#607336); leave the host package set alone.
+  llamaservermodule.package = inputs.nixpkgs-llama.legacyPackages.${system}.llama-cpp-vulkan;
+
   # Ollama auto-starts at boot (models always available).
   # llama-server starts manually — two models, each with programming/assist variants:
   #   sudo systemctl start qwen4-programming       # Qwen4-35B-A3B, 4 parallel slots (port 8001)
@@ -103,7 +106,7 @@
   # Qwen4-35B-A3B: MoE (3B active), MTP speculative decoding embedded in GGUF.
   #   Requires llama.cpp with qwen4_moe support (PR #33626, ≥ Dec 3 2026 build).
   #   If the model fails to load with "unknown model architecture: qwen4_moe",
-  #   bump nixpkgs-unstable: sudo nix flake update nixpkgs-unstable
+  #   check the temporary nixpkgs-llama pin above before updating nixpkgs-unstable.
   #
   # Download Qwen4:
   #   hf download unsloth/Qwen4-35B-A3B-GGUF \

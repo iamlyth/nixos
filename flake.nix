@@ -28,6 +28,9 @@
     # fix PR ollama/ollama#16758 remains open and unmerged, and v0.32.5
     # (2026-07-27) shipped without it.
     nixpkgs-ollama.url = "github:nixos/nixpkgs/4100e830e085863741bc69b156ec4ccd53ab5be0";
+    # desktopOS only: llama.cpp 1.1.1 predates the sandboxed shaderc download.
+    # Remove with the host override once nixpkgs-unstable carries NixOS/nixpkgs#605331.
+    nixpkgs-llama.url = "github:nixos/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575";
     # Encrypted secrets (sops + age). Wired into logOS only for now.
     sops-nix = {
       url = "github:Mic92/sops-nix";

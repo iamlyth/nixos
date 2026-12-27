@@ -100,6 +100,8 @@ in
   tmuxmodule = {
     enable = true;
   };
+  # Allow apps inside desktop tmux panes to copy via OSC 52.
+  programs.tmux.extraConfig = "set -s set-clipboard on";
 
   # Apply this through Flatpak itself rather than managing its mutable override
   # file as a read-only Home Manager symlink. RetroDECK otherwise drops the X11
