@@ -31,6 +31,7 @@ class RomM:
             settings = {e.get("name"): e.get("value", "") for e in root.iter("string")}
             self.url = urlsplit(settings["RomMServerURL"])
             self.token = settings["RomMToken"]
+            self.device_id = settings.get("RomMServerDeviceIdentifier", "")
             if (not self.token or not self.token.isprintable() or not self.url.hostname
                     or self.url.scheme not in ("https", "http") or self.url.username is not None
                     or self.url.query or self.url.fragment):
@@ -38,21 +39,30 @@ class RomM:
         except (KeyError, OSError, ValueError, ET.ParseError):
             raise ValueError("Pair this Retrobox profile with RomM to download firmware") from None
 
-    def get(self, path, limit):
+    @contextmanager
+    def request(self, method, path, payload=None, *, timeout=12):
         # A single request to the paired origin. Never forward credentials to a redirect.
         connect = http.HTTPSConnection if self.url.scheme == "https" else http.HTTPConnection
+        headers = {"Authorization": "Bearer " + self.token}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        with closing(connect(self.url.netloc, timeout=timeout)) as conn:
+            conn.request(method, self.url.path.rstrip("/") + path,
+                         body=json.dumps(payload).encode() if payload is not None else None,
+                         headers=headers)
+            with conn.getresponse() as response:
+                yield response
+
+    def get(self, path, limit):
         try:
-            with closing(connect(self.url.netloc, timeout=12)) as conn:
-                conn.request("GET", self.url.path.rstrip("/") + path,
-                             headers={"Authorization": "Bearer " + self.token})
-                with conn.getresponse() as response:
-                    if response.status != 200:
-                        hint = "; check pairing and firmware.read" if response.status in (401, 403) else ""
-                        raise RuntimeError(f"RomM firmware HTTP {response.status}{hint}")
-                    data = response.read(limit + 1)
-                    if len(data) > limit:
-                        raise InvalidContent("Oversized RomM firmware response")
-                    return data
+            with self.request("GET", path) as response:
+                if response.status != 200:
+                    hint = "; check pairing and firmware.read" if response.status in (401, 403) else ""
+                    raise RuntimeError(f"RomM firmware HTTP {response.status}{hint}")
+                data = response.read(limit + 1)
+                if len(data) > limit:
+                    raise InvalidContent("Oversized RomM firmware response")
+                return data
         except (OSError, http.HTTPException, ValueError):
             raise ValueError("Cannot read firmware from the paired RomM server") from None
 

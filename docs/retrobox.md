@@ -1,6 +1,6 @@
 # Retrobox — standalone RomM client for NixOS
 
-Experimental, opt-in, x86_64-linux. This builds [ES-DE with RomM and Sigil](https://gitlab.com/edoren/emulationstation-de/-/tree/1434d5785182cfe3a658131f9b460ff9f9f15cd6) from source, plus RetroArch, the selected libretro cores and optional standalone emulators. It does not launch or migrate RetroDECK. The flake exports `nixosModules.retrobox`; no host imports it by default.
+Experimental, opt-in, x86_64-linux. This builds [ES-DE with RomM and Sigil](https://gitlab.com/edoren/emulationstation-de/-/tree/1434d5785182cfe3a658131f9b460ff9f9f15cd6) from source, plus RetroArch, the selected libretro cores and optional standalone emulators. It does not launch or migrate RetroDECK. The flake exports `nixosModules.retrobox`. `desktopOS` imports and enables the module; other hosts opt in separately.
 
 ## Try it without switching NixOS generations
 
@@ -138,8 +138,44 @@ Desktop and laptop profiles: `$XDG_DATA_HOME/retrobox` (normally `~/.local/share
 
 Enabling or removing the TV hook changes `wolf.service`; switch generations only when nobody is streaming. To withdraw the app, disable the option in a later generation while the broker can stop normally. The removal hook matches only its own marker. It does not delete the profiles or ROMs.
 
+### Install from a phone or laptop
+
+`programs.retrobox.remoteInstall.enable` defaults to `false`. Only `desktopOS` opts in.
+It requires the shared library above. Importing and enabling Retrobox on a laptop
+neither starts a worker nor makes it an install target. The Wolf app still has a
+read-only ROM mount and its own saves; there is no inbound service port.
+
+1. Pair the **installed desktop** Retrobox once and quit desktop ES-DE. If already
+   paired, keep that device. The `retrobox-installer.service` system unit runs as
+   `wolf.libraryUser` and reads the pairing under `~/.local/share/retrobox` at runtime.
+   It needs `devices.read`, `devices.write` and `roms.read`, not a new token in Nix.
+2. With the desktop powered on, open the game in RomM as the same user, choose
+   **Install on Device**, then the existing desktop device (normally `Retrobox / <hostname>`,
+   not `/ Wolf`). Refresh the picker after the next poll, normally within 30 seconds.
+   The worker defers installs while desktop ES-DE is open to avoid competing writers.
+   You can keep playing in Wolf. No collection is mirrored automatically.
+3. Once RomM reports completion, in Wolf use **Start → Utilities → Rescan ROM Directory**.
+   This scans local files before syncing RomM. A full remote refresh alone is not a disk rescan.
+
+The [RomM install queue](https://docs.romm.app/latest/developers/device-sync-protocol#installs-on-devices)
+only supplies requests. Retrobox checks the selected systems and regular collection,
+accepts one flat supported file per game (up to 32 GiB), and never replaces a local game.
+Use a lower- or uppercase extension (`.iso` or `.ISO`, not `.Iso`). Ambiguous filenames
+are rejected to keep saves attached to the right game. Cartridge ZIPs stay intact;
+use one playable ROM, at most 64 entries and at most 64 MiB compressed or expanded.
+Downloads stream into an unnamed temporary file on the library filesystem
+(Linux `O_TMPFILE` support required), never the profile or the Nix store.
+A cancelled request is checked before publication; cancelling after publication is not
+an uninstall. An interrupted transfer can start over on the next claim. Failed jobs can
+be queued again. Use `journalctl -u retrobox-installer -b -n 30` to check pairing and
+outcomes; never post `es_settings.xml`. A normal service stop tries to withdraw the
+capability; a disconnected server may retain an offline entry.
+
 ## Verification boundary
 
+- `nix eval --impure --json --file tests/retrobox_install.nix` checks that only desktopOS
+  opts in, including when the laptop imports and enables Retrobox. The remote installer tests
+  use a local HTTP queue and temporary files, not an authenticated RomM account.
 - PCSX2 2.8.2 `-testconfig` loaded the generated two-pad, single-pad and desktop keyboard configurations; no PS2 gameplay was attempted. In an isolated Xvfb/Openbox session, Dolphin 2609b ran a minimal original DOL with two same-name virtual SDL3 pads, polled each pad independently and exited with status 0 on player one's Back + R3, not player two's or Back alone. This does not verify physical devices, Wii games, or Moonlight on Apple TV.
 
 - Built the default launcher plus two-system (PSX/N64) and seven-system desktop launchers and the seven-system TV launcher against pinned nixpkgs in a disposable store. ES-DE 3.5.0 (r52) opened original PSX and N64 test programs in both standalone and `--wolf` modes under Xvfb. Each loaded a browser-written save, changed the expected byte, wrote to its own profile and returned to ES-DE. TV test used a read-only library, not a live stream.

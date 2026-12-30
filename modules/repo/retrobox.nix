@@ -65,6 +65,11 @@ let
     export PATH=${lib.makeBinPath [ bundle pkgs.coreutils pkgs.bash ]}:$PATH
     exec ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/runtime.py ${settings} "$@"
   '';
+  installer = "${pkgs.python3}/bin/python3 -I -B -u ${./retrobox}/remote.py";
+  installSettings = pkgs.writeText "retrobox-install.json" (builtins.toJSON {
+    inherit library;
+    inherit (cfg) systems collectionId;
+  });
   desktop = pkgs.makeDesktopItem {
     name = "retrobox";
     desktopName = "Retrobox";
@@ -107,6 +112,7 @@ in {
       default = app;
       description = "Configured Retrobox launcher for standalone testing.";
     };
+    remoteInstall.enable = lib.mkEnableOption "RomM remote installs into the shared desktop/Wolf library";
     wolf.enable = lib.mkEnableOption "a separate TV client on the existing Wolf broker";
     wolf.libraryUser = lib.mkOption {
       type = lib.types.str;
@@ -125,6 +131,34 @@ in {
       ];
       environment.systemPackages = [ app desktop ];
     }
+    (lib.mkIf cfg.remoteInstall.enable {
+      assertions = [
+        { assertion = cfg.wolf.enable;
+          message = "Remote installs require the shared Retrobox library (programs.retrobox.wolf.enable)."; }
+      ];
+      systemd.services.retrobox-installer = {
+        description = "Retrobox RomM remote installer";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "network.target" "systemd-tmpfiles-setup.service" ];
+        serviceConfig = {
+          User = cfg.wolf.libraryUser;
+          ExecStart = "${installer} ${installSettings}";
+          ExecStopPost = "-${installer} --withdraw";
+          TimeoutStopSec = "10s";
+          Restart = "on-failure";
+          RestartSec = "30s";
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          ReadWritePaths = [ library ];
+          UMask = "0022";
+          PrivateDevices = true;
+          PrivateTmp = true;
+          RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
+          CapabilityBoundingSet = "";
+        };
+      };
+    })
     (lib.mkIf cfg.wolf.enable {
       assertions = [
         { assertion = config.wolfmodule.enable or false;

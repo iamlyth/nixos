@@ -242,6 +242,7 @@ in
   # gaming
   programs.retrobox = {
     enable = true;
+    remoteInstall.enable = true;
     wolf = {
       enable = true;
       libraryUser = gamingUser.name;
