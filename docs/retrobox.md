@@ -7,7 +7,7 @@ Experimental, opt-in, x86_64-linux. This builds [ES-DE with RomM and Sigil](http
 On a graphical x86_64 NixOS desktop with flakes enabled:
 
 ```sh
-XDG_DATA_HOME="$HOME/.local/share/retrobox-trial" nix run github:iamlyth/nixos/retrobox#retrobox
+XDG_DATA_HOME="$HOME/.local/share/retrobox-trial" nix run --refresh github:iamlyth/nixos/retrobox#retrobox
 ```
 
 This builds ES-DE from source the first time. It does not enable a service, change the Wolf broker or import RetroDECK. The trial stores its own files in `~/.local/share/retrobox-trial/retrobox`. Use the same command to resume it. For a permanent desktop + TV installation use the module below and pair fresh profiles. The trial is a real RomM client: once paired it can write cloud saves. Start with a disposable game, not an irreplaceable save.
@@ -25,7 +25,7 @@ Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` togeth
     # server = "https://romm.example.org";
     # Set the numeric ID of a regular RomM collection to narrow the remote list.
     # collectionId = 42;
-    # systems = [ "gb" "gbc" "gba" "nes" "psx" "n64" ];  # default
+    # systems = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ];  # default
   };
 }
 ```
@@ -61,9 +61,22 @@ These are included by default. An explicit `systems` list replaces the default; 
 
 For SNES, include `"snes"` in `systems` and allow `libretro-snes9x` in the host's existing unfree policy. The module does not relax that policy. Genesis Plus GX remains **native-only**: its browser probe truncated 8192 bytes to 2 using post-boot injection. These are tested examples, not restrictions on the size of a save. Clock/RTC sidecars and save states are outside the interoperability claim. Keep clock-dependent games out of the pilot collection.
 
-## Native save cloud — optional systems
+## PCSX2 and Dolphin: desktop and Wolf
 
-Enable the same systems on each NixOS client. `systems` **replaces** the default. For the six defaults plus all four sixth-generation consoles, Wii and PSP:
+The trial and module now include `ps2`, `gc` and `wii`. Reuse your trial directory, refresh the RomM library and try a single GameCube disc first (no BIOS required). For PS2 supply exactly one of your own BIOS `.bin` files under `~/.local/share/retrobox-trial/retrobox/system/ps2/` in the trial, or `system/ps2/` inside each installed profile, including Wolf. The image formats are listed below. Do not unzip cartridge games or change their RomM records for this.
+
+Connect all players **before launching the game**. For Wolf co-op, join the same lobby in ES-DE first. Each launch uses the gamepads SDL sees in that session, in enumeration order. The [Wolf broker](wolf.md#one-virtual-controller-type) presents separate virtual Xbox pads; a local launch sees local controllers instead. No Steam Input template, GNOME device passthrough, or RetroDECK input profile is required. The TV runner refuses a padless disc launch. Return to ES-DE and relaunch after changing players; hot-joining a running game isn't guaranteed.
+
+- **Exit to ES-DE:** save in-game first, then on player one hold **Back/Select** and click **R3** (right stick). This avoids [Moonlight tvOS potentially turning Select + Start into Guide](https://github.com/moonlight-stream/moonlight-ios/blob/e4ba712ac79d5821d16c907625ce9e8f5fd89bcc/Limelight/Input/ControllerSupport.m#L251-L282). Wait for sync before quitting the stream. This shortcut is for PCSX2 and Dolphin only; RetroArch still uses Start + Select.
+- **PS2:** two DualShock 2 ports. Bottom/right/left/top → Cross/Circle/Square/Triangle. Bumpers → L1/R1, triggers → L2/R2. Standard sticks, stick clicks, D-pad, Select and Start. No pressure-sensitive face buttons or multitap.
+- **GameCube:** up to four pads. Bottom/right/left/top → A/B/X/Y. Right bumper → Z, triggers → analog L/R and their clicks, right stick → C-stick.
+- **Wii:** up to four emulated Wii Remotes with Nunchuks. Bottom/right/left/top → A/B/1/2. Left stick → Nunchuk, right stick → pointer, left bumper/trigger → C/Z, right bumper → shake, Back/Start → −/+, left stick click → Home. This is a starting layout, not a substitute for every motion, sideways or extension-specific control scheme.
+
+Positions refer to **what SDL receives**, not printed labels. Moonlight can swap buttons before Wolf receives them. Retrobox regenerates the pad bindings in the game's private `local/pads/` directory and keeps desktop keyboard mode separate. Both use the same in-game save. Emulator bindings, ES-DE navigation and Moonlight preferences aren't uploaded; control options stored by a game in its own save can travel with it. The standalone trial does not install a Wolf tile.
+
+## Native save cloud
+
+Enable the same systems on each NixOS client. `systems` **replaces** the default. For the defaults plus Dreamcast, Xbox and PSP:
 
 ```nix
 programs.retrobox.systems = [
@@ -117,6 +130,8 @@ Desktop and laptop profiles: `$XDG_DATA_HOME/retrobox` (normally `~/.local/share
 Enabling or removing the TV hook changes `wolf.service`; switch generations only when nobody is streaming. To withdraw the app, disable the option in a later generation while the broker can stop normally. The removal hook matches only its own marker. It does not delete the profiles or ROMs.
 
 ## Verification boundary
+
+- PCSX2 2.8.2 `-testconfig` loaded the generated two-pad, single-pad and desktop keyboard configurations; no PS2 gameplay was attempted. In an isolated Xvfb/Openbox session, Dolphin 2609b ran a minimal original DOL with two same-name virtual SDL3 pads, polled each pad independently and exited with status 0 on player one's Back + R3, not player two's or Back alone. This does not verify physical devices, Wii games, or Moonlight on Apple TV.
 
 - Built the default launcher plus two-system (PSX/N64) and seven-system desktop launchers and the seven-system TV launcher against pinned nixpkgs in a disposable store. ES-DE 3.5.0 (r52) opened original PSX and N64 test programs in both standalone and `--wolf` modes under Xvfb. Each loaded a browser-written save, changed the expected byte, wrote to its own profile and returned to ES-DE. TV test used a read-only library, not a live stream.
 - Original test programs incremented a counter in patterned save data. Nix RetroArch 1.22.2 → Chromium EmulatorJS 4.2.3 → Nix RetroArch produced 3 → 4 → 5 on all seven systems; all other bytes were identical. This exercised the [browser load/restart sequence](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/frontend/src/app/_rom/_ejs/emulatorJSRuntime.ts#L256-L279), **not** a signed-in server. Core filters are based on [RomM's negotiation API](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/backend/endpoints/sync/__init__.py#L265-L299).

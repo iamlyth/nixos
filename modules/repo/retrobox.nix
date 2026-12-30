@@ -27,6 +27,11 @@ let
     ${lib.optionalString (native != [ ]) ''
       ln -s ${nativeLauncher} "$out/bin/retrobox-native"
     ''}
+    ${lib.optionalString (lib.any (name: lib.elem name native) [ "pcsx2-qt" "dolphin-emu" ]) ''
+      mkdir -p "$out/lib"
+      ln -s ${pkgs.sdl3.lib}/lib/libSDL3.so.0 "$out/lib/libSDL3.so.0"
+      test -f "$out/lib/libSDL3.so.0"
+    ''}
     ${lib.optionalString (lib.elem "pcsx2-qt" native) ''
       ln -s ${pkgs.pcsx2}/bin/pcsx2-qt "$out/bin/pcsx2-qt"
     ''}
@@ -86,7 +91,7 @@ in {
     };
     systems = lib.mkOption {
       type = lib.types.listOf (lib.types.enum (builtins.attrNames systems));
-      default = [ "gb" "gbc" "gba" "nes" "psx" "n64" ];
+      default = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ];
       description = "Selected Retrobox systems. Extra native save adapters are opt-in. SNES and Genesis Plus GX need unfree permission.";
     };
     package = lib.mkOption {

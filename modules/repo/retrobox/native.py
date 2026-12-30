@@ -253,7 +253,11 @@ def run(profile, bundle, system, game, rom):
             status = launch_core(bundle, entry["core"], rom, work, view)
         else:
             import discs
-            status = discs.run(system, exe, rom, profile, work, view)
+            import gamepads
+            pads = gamepads.detect(bundle)
+            if not pads and os.environ.get("RETROBOX_CLIENT") == "Wolf":
+                raise ValueError("Connect a Moonlight gamepad before launching this game")
+            status = discs.run(system, exe, rom, profile, work, view, pads=pads)
         if status:
             raise RuntimeError(f"{exe.name} exited with status {status}")
 

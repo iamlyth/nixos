@@ -21,7 +21,21 @@ def _link(path, target):
     path.symlink_to(target)
 
 
-def _pcsx2(exe, rom, profile, work, save_dir, env):
+def _ps2_pad(index):
+    bindings = {
+        "Cross": "FaceSouth", "Circle": "FaceEast", "Square": "FaceWest", "Triangle": "FaceNorth",
+        "Select": "Back", "Start": "Start", "L1": "LeftShoulder", "R1": "RightShoulder",
+        "L2": "+LeftTrigger", "R2": "+RightTrigger", "L3": "LeftStick", "R3": "RightStick",
+        "LargeMotor": "LargeMotor", "SmallMotor": "SmallMotor",
+    }
+    for direction, sign, axis in (("Up", "-", "Y"), ("Down", "+", "Y"), ("Left", "-", "X"), ("Right", "+", "X")):
+        bindings[direction] = "DPad" + direction
+        for stick in ("Left", "Right"):
+            bindings[stick[0] + direction] = sign + stick + axis
+    return {"Type": "DualShock2", **{k: f"SDL-{index}/{v}" for k, v in bindings.items()}}
+
+
+def _pcsx2(exe, rom, profile, work, save_dir, env, pads):
     firmware = profile.absolute() / "system/ps2"
     images = [p for p in firmware.glob("*.bin", case_sensitive=False) if p.is_file()]
     if len(images) != 1:
@@ -52,6 +66,12 @@ def _pcsx2(exe, rom, profile, work, save_dir, env):
         "MemoryCards": {"Slot1_Enable": "true", "Slot1_Filename": "Mcd001.ps2", "Slot2_Enable": "false"},
         "EmuCore": {"SaveStateOnShutdown": "false", "HostFs": "false"},
     }
+    if pads:
+        first = pads[0][0]
+        managed["InputSources"] = {"SDL": "true"}
+        managed["Pad1"] = _ps2_pad(first)
+        managed["Pad2"] = _ps2_pad(pads[1][0]) if len(pads) > 1 else {"Type": "None"}
+        managed["Hotkeys"] = {"ShutdownVM": f"SDL-{first}/Back & SDL-{first}/RightStick"}
     if any(cfg.get(s, k, fallback=None) != v for s, items in managed.items() for k, v in items.items()):
         cfg.read_dict(managed)
         with ini.open("w") as out:
@@ -60,7 +80,48 @@ def _pcsx2(exe, rom, profile, work, save_dir, env):
                           check=False, cwd=work, env=env).returncode
 
 
-def _dolphin(system, exe, rom, work, save_dir, env):
+def _dolphin_inputs(folder, wii, pads):
+    # Unlike PCSX2, Dolphin numbers *each distinct SDL name* from zero.
+    if not pads:
+        return ""
+    devices = []
+    counts = {}
+    for _, name in pads[:4]:
+        if not name or not name.isprintable() or name != name.strip():
+            raise ValueError("Gamepad name not representable in Dolphin INI")
+        index = counts.get(name, 0)
+        devices.append(f"SDL/{index}/{name}")
+        counts[name] = index + 1
+    controls = _local(folder / ("WiimoteNew.ini" if wii else "GCPadNew.ini"))
+    hotkeys = _local(folder / "Hotkeys.ini")
+    buttons = {"Buttons/A": "Button S", "Buttons/B": "Button E"}
+    if wii:
+        buttons.update({"Buttons/1": "Button W", "Buttons/2": "Button N", "Buttons/+": "Start",
+                        "Buttons/-": "Back", "Buttons/Home": "Thumb L", "Nunchuk/Buttons/C": "Shoulder L",
+                        "Nunchuk/Buttons/Z": "Trigger L", "Shake/X": "Shoulder R"})
+    else:
+        buttons.update({"Buttons/X": "Button W", "Buttons/Y": "Button N", "Buttons/Z": "Shoulder R",
+                        "Buttons/Start": "Start", "Triggers/L": "Trigger L", "Triggers/R": "Trigger R",
+                        "Triggers/L-Analog": "Trigger L", "Triggers/R-Analog": "Trigger R"})
+    # Dolphin flips the SDL Y axes, so up is positive on both sticks.
+    left, right = ("Nunchuk/Stick", "IR") if wii else ("Main Stick", "C-Stick")
+    for key, compass, axis in (("Up", "N", "Y+"), ("Down", "S", "Y-"), ("Left", "W", "X-"), ("Right", "E", "X+")):
+        buttons[f"D-Pad/{key}"] = "Pad " + compass
+        buttons[f"{left}/{key}"] = "Left " + axis
+        buttons[f"{right}/{key}"] = "Right " + axis
+    section = "Wiimote" if wii else "GCPad"
+    with controls.open("w") as out:
+        for i, device in enumerate(devices, 1):
+            out.write(f"[{section}{i}]\nDevice = {device}\n")
+            if wii:
+                out.write("Source = 1\nExtension = Nunchuk\n")
+            for key, value in buttons.items():
+                out.write(f"{key} = `{value}`\n")
+    hotkeys.write_text(f"[Hotkeys]\nDevice = {devices[0]}\nGeneral/Exit = `Back` & `Thumb R`\n")
+    return "".join(f"SIDevice{i} = {6 if not wii and i < len(devices) else 0}\n" for i in range(4))
+
+
+def _dolphin(system, exe, rom, work, save_dir, env, pads):
     user = work / "Dolphin"
     if system == "wii":
         # DolphinTool/HeaderCommand.cpp reads the game's actual partition ticket,
@@ -91,13 +152,13 @@ def _dolphin(system, exe, rom, work, save_dir, env):
         "[Interface]\nConfirmStop = False\n"
         "[BluetoothPassthrough]\nEnabled = False\n"
         "[Core]\nWiiSDCard = False\nSlotB = 255\n"
-        + card
+        + card + _dolphin_inputs(ini.parent, system == "wii", pads)
     )
     return subprocess.run([exe, "--batch", "--user", user, "--exec", rom],
                           check=False, cwd=work, env=env).returncode
 
 
-def run(system: str, exe: Path, rom: Path, profile: Path, work: Path, save_dir: Path) -> int:
+def run(system: str, exe: Path, rom: Path, profile: Path, work: Path, save_dir: Path, *, pads=()) -> int:
     if system not in ("ps2", "gc", "wii"):
         raise ValueError(f"Unsupported disc system: {system}")
     if not rom.is_file():
@@ -110,6 +171,11 @@ def run(system: str, exe: Path, rom: Path, profile: Path, work: Path, save_dir: 
         raise ValueError("Expected separate work and save directories")
     if str(save_dir).rstrip() != str(save_dir) or any(c in str(save_dir) for c in "\r\n"):
         raise ValueError("Save path not representable in emulator INI")
+    # Dolphin rewrites its INIs, and PCSX2 mixes inputs with other settings.
+    # Keep generated gamepad profiles off the keyboard defaults. Both modes
+    # still point at the same game-specific save tree.
+    if pads:
+        work = _local(work / "pads")
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = dict(os.environ, HOME=str(work))
     for key, folder in (("CONFIG", ".config"), ("CACHE", ".cache"),
@@ -118,5 +184,5 @@ def run(system: str, exe: Path, rom: Path, profile: Path, work: Path, save_dir: 
     env.pop("DOLPHIN_EMU_USERPATH", None)
     exe, rom = exe.absolute(), rom.absolute()
     if system == "ps2":
-        return _pcsx2(exe, rom, profile, work, save_dir, env)
-    return _dolphin(system, exe, rom, work, save_dir, env)
+        return _pcsx2(exe, rom, profile, work, save_dir, env, pads)
+    return _dolphin(system, exe, rom, work, save_dir, env, pads)
