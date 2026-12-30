@@ -1,0 +1,159 @@
+import importlib.util
+import json
+import os
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+BOX = ROOT / "modules/repo/retrobox"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, BOX / (name + ".py"))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def fragment(path):
+    return ET.fromstring("<settings>" + path.read_text() + "</settings>")
+
+
+class Profiles(unittest.TestCase):
+    def test_pairings_and_saves_private_despite_one_library(self):
+        with tempfile.TemporaryDirectory() as d:
+            rb = load("runtime")
+            library = Path(d) / "ROMs & games"
+            desktop, wolf = Path(d) / "desktop", Path(d) / "tv"
+            for home in (desktop, wolf):
+                rb.prepare(home, library, "https://romm.example", "/app", ["gb", "gba"], home == wolf)
+                cfg = fragment(home / "ES-DE/settings/es_settings.xml")
+                self.assertEqual(cfg.find("string[@name='ROMDirectory']").get("value"), str(library))
+                self.assertEqual(cfg.find("string[@name='RomMServerURL']").get("value"), "https://romm.example")
+                self.assertFalse(cfg.findall("*[@name='RomMToken']"))
+                rc = (home / ".config/retroarch/retroarch.cfg").read_text()
+                self.assertIn(str(home / "saves"), rc)
+                self.assertIn('input_quit_gamepad_combo = "4"', rc)  # Start + Select in 1.22.2
+            (desktop / "saves/game.srm").write_bytes(b"desktop")
+            self.assertFalse((wolf / "saves/game.srm").exists())
+            self.assertEqual(sorted(p.name for p in library.iterdir()), ["gb", "gba"])
+
+    def test_exclusive_cores_and_safe_relaunch(self):
+        with tempfile.TemporaryDirectory() as d:
+            rb = load("runtime")
+            home, library = Path(d) / "pc", Path(d) / "library"
+            args = (home, library, "https://romm.example", "/app", ["gb", "gbc", "gba"], False)
+            rb.prepare(*args)
+            cfg = home / "ES-DE/settings/es_settings.xml"
+            cfg.write_text(cfg.read_text() + '<string name="RomMToken" value="test-device"/>')
+            before = cfg.read_bytes()
+            rb.prepare(*args)
+            self.assertEqual(cfg.read_bytes(), before)
+            custom = fragment(home / "ES-DE/custom_systems/es_systems.xml")
+            self.assertIsNotNone(custom.find("loadExclusive"))
+            games = custom.findall("systemList/system")
+            self.assertEqual([g.findtext("name") for g in games], ["gb", "gbc", "gba"])
+            for game, core in zip(games, ["gambatte", "gambatte", "mgba"], strict=True):
+                self.assertEqual(len(game.findall("command")), 1)
+                self.assertEqual(game.findtext("command"), f"%EMULATOR_RETROARCH% -L /app/cores/{core}_libretro.so %ROM%")
+            with self.assertRaises(ValueError):
+                rb.prepare(*args[:4], ["not-a-system"], False)
+
+    def test_runner_profile_environment_and_session_lock(self):
+        import fcntl
+        rb = load("runtime")
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "session"
+            home.mkdir()
+            env = rb.environment(home, {"HOME": "/elsewhere", "XDG_RUNTIME_DIR": "/run/session"}, True)
+            self.assertEqual(env["HOME"], str(home))
+            self.assertEqual(env["XDG_CONFIG_HOME"], str(home / ".config"))
+            self.assertEqual(env["XDG_RUNTIME_DIR"], "/run/session")
+            self.assertEqual(env["RETROBOX_CLIENT"], "Wolf")
+            with rb.lock(home) as lock:
+                self.assertTrue(os.get_inheritable(lock.fileno()))
+                with self.assertRaises(BlockingIOError):
+                    rb.lock(home)
+            with rb.lock(home) as lock:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+class Wolf(unittest.TestCase):
+    def test_idempotent_tv_only_withdrawal_and_readonly_library(self):
+        m = load("wolf")
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td) / "config.toml"
+            config.write_text((ROOT / "modules/repo/wolf/seed.toml").read_text().rstrip())
+            original = tomllib.loads(config.read_text())
+            desired = m.application("xfce", "/nix/store/example-script", ["/nix/store/example-app"],
+                                    "/var/lib/test-library")
+            m.update(config, desired)
+            once = config.read_bytes()
+            m.update(config, desired)
+            self.assertEqual(once, config.read_bytes())
+            data = tomllib.loads(config.read_text())
+            app = m.tv_apps(data).pop()
+            self.assertEqual(data, original)
+            runner = app["runner"]
+            self.assertEqual(runner["name"], "WolfRetrobox")
+            host = json.loads(runner["base_create_json"])["HostConfig"]
+            self.assertEqual(host["NetworkMode"], "bridge")
+            self.assertIn("no-new-privileges:true", host["SecurityOpt"])
+            self.assertFalse(host["Privileged"])
+            self.assertTrue(all(m["ReadOnly"] for m in host["Mounts"]))
+            self.assertEqual({m["Source"] for m in host["Mounts"]}, {
+                "/var/lib/test-library", "/nix/store/example-app", "/nix/store/example-script"})
+            m.update(config, None)
+            self.assertEqual(tomllib.loads(config.read_text()), original)
+
+    def test_unmanaged_retrobox_is_never_touched(self):
+        m = load("wolf")
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "config.toml"
+            text = (ROOT / "modules/repo/wolf/seed.toml").read_text().replace('title = "Steam"', 'title = "Retrobox"')
+            cfg.write_text(text)
+            with self.assertRaises(ValueError):
+                m.update(cfg, None)
+            self.assertEqual(cfg.read_text(), text)
+
+
+class SystemScope(unittest.TestCase):
+    def test_cross_play_disc_and_n64(self):
+        rb = load("runtime")
+        with tempfile.TemporaryDirectory() as d:
+            lib = Path(d) / "library"
+            for tv in (False, True):
+                home = Path(d) / ("tv" if tv else "pc")
+                rb.prepare(home, lib, "", "/app", ["psx", "n64"], tv)
+                xml = fragment(home / "ES-DE/custom_systems/es_systems.xml")
+                systems = {s.findtext("name"): s for s in xml.findall("systemList/system")}
+                self.assertEqual(systems["psx"].findtext("extension").split(), [".chd", ".CHD"])
+                self.assertEqual(set(systems["n64"].findtext("extension").split()),
+                                 {".n64", ".N64", ".v64", ".V64", ".z64", ".Z64"})
+                for key, core in (("n64", "mupen64plus_next"), ("psx", "pcsx_rearmed")):
+                    self.assertEqual(systems[key].findtext("command"),
+                                     f"%EMULATOR_RETROARCH% -L /app/cores/{core}_libretro.so %ROM%")
+                    self.assertEqual(systems[key].findtext("path"), "%ROMPATH%/" + key)
+                cfg = home / ".config/retroarch"
+                options = cfg / "retrobox-core-options.cfg"
+                rc = (cfg / "retroarch.cfg").read_text()
+                self.assertIn(f'core_options_path = "{options}"', rc)
+                self.assertIn('global_core_options = "true"', rc)
+                self.assertIn('game_specific_options = "false"', rc)
+                # The auxiliary Qt desktop UI crashed before the first N64 frame.
+                self.assertIn('desktop_menu_enable = "false"', rc)
+                for setting in ('pcsx_rearmed_memcard1 = "libretro"', 'pcsx_rearmed_memcard2 = "none"',
+                                'mupen64plus-pak1 = "memory"'):
+                    self.assertIn(setting, options.read_text().splitlines())
+                self.assertFalse((lib / "saves").exists())
+
+    def test_only_tested_pairs(self):
+        catalog = load("runtime").CATALOG
+        self.assertEqual({k: v["core"] for k, v in catalog.items() if "native" not in v}, {
+            "gb": "gambatte", "gbc": "gambatte", "gba": "mgba", "nes": "fceumm", "snes": "snes9x",
+            "psx": "pcsx_rearmed", "n64": "mupen64plus_next",
+        })

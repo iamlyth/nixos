@@ -1,0 +1,469 @@
+--- a/es-app/src/RomM/SaveSync/RomMSaveProvider.h
++++ b/es-app/src/RomM/SaveSync/RomMSaveProvider.h
+@@ -40,6 +40,8 @@
+     // so other clients' saves for the same emulator are recognized.
+     virtual std::string getEmulatorName() const = 0;
+ 
++    virtual std::string getSlot() const { return "autosave"; }
++
+     // The rest run on the sync thread.
+ 
+     // Returns false with error set if where the save lives can't be told.
+--- a/es-app/src/RomM/SaveSync/RomMSaveProvider.cpp
++++ b/es-app/src/RomM/SaveSync/RomMSaveProvider.cpp
+@@ -4,13 +4,30 @@
+ //  RomMSaveProvider.cpp
+ //
+ 
++#include "RomM/SaveSync/Retrobox.h"
+ #include "RomM/SaveSync/RomMSaveProvider.h"
+ 
+ #include "RomM/SaveSync/Providers/Eden/RomMEdenSaveProvider.h"
+ #include "RomM/SaveSync/Providers/RetroArch/RomMRetroArchSaveProvider.h"
+ 
++#include "RomM/SaveSync/NativeSave.h"
++#include "FileData.h"
++#include <cstdlib>
++
++static bool retroboxNative(FileData* game)
++{
++    return game && std::getenv("HOME") &&
++        Retrobox::isNative(game->getSourceFileData()->getSystemName());
++}
++
+ std::unique_ptr<RomMSaveProvider> RomMSaveProvider::create(FileData* game)
+ {
++    if (retroboxNative(game)) {
++        FileData* src = game->getSourceFileData();
++        const int id = Retrobox::romId(src->metadata.get("rommid"));
++        if (id <= 0) return nullptr;
++        return std::make_unique<NativeSave>(std::getenv("HOME"), src->getSystemName(), std::to_string(id));
++    }
+     if (RomMRetroArchSaveProvider::supports(game))
+         return std::make_unique<RomMRetroArchSaveProvider>(game);
+     if (RomMEdenSaveProvider::supports(game))
+@@ -20,5 +37,5 @@
+ 
+ bool RomMSaveProvider::isSupported(FileData* game)
+ {
+-    return RomMRetroArchSaveProvider::supports(game) || RomMEdenSaveProvider::supports(game);
++    return retroboxNative(game) || RomMRetroArchSaveProvider::supports(game) || RomMEdenSaveProvider::supports(game);
+ }
+--- a/es-app/src/RomM/SaveSync/RomMSaveSync.cpp
++++ b/es-app/src/RomM/SaveSync/RomMSaveSync.cpp
+@@ -4,6 +4,7 @@
+ //  RomMSaveSync.cpp
+ //
+ 
++#include "RomM/SaveSync/Retrobox.h"
+ #include "RomM/SaveSync/RomMSaveSync.h"
+ 
+ #include "FileData.h"
+@@ -37,15 +38,6 @@
+ 
+ namespace
+ {
+-    bool isZipFile(const std::string& filePath)
+-    {
+-        std::ifstream file(filePath, std::ios::binary);
+-        char magic[4] {0, 0, 0, 0};
+-        file.read(magic, 4);
+-        return file.gcount() == 4 && magic[0] == 'P' && magic[1] == 'K' &&
+-               uint8_t(magic[2]) == 0x03 && uint8_t(magic[3]) == 0x04;
+-    }
+-
+     // ---------------------------------------------------------------------------
+     // Multipart upload. HttpReq has no multipart support, so this drives a standalone
+     // curl easy handle (libcurl is already linked; the shared multi handle in HttpReq is
+@@ -270,6 +262,7 @@
+         }
+ 
+         if (mRomId == 0) {
++            mLastError = "RomM game is not linked to a usable save provider";
+             mDoneSyncing = true;
+             return;
+         }
+@@ -310,7 +303,7 @@
+ 
+         // The first system wins, matching RomMLibrarySync's claim order.
+         for (FileData* file : rootFolder->getFilesRecursive(GAME)) {
+-            if (atoi(file->metadata.get("rommid").c_str()) != romId)
++            if (Retrobox::romId(file->metadata.get("rommid")) != romId)
+                 continue;
+             mProvider = RomMSaveProvider::create(file);
+             if (!mProvider)
+@@ -346,6 +339,8 @@
+     writer.StartObject();
+     writer.Key("device_id");
+     writer.String(mDeviceId.c_str());
++    writer.Key("restore_unlisted");
++    writer.Bool(true);
+     writer.Key("saves");
+     writer.StartArray();
+     const std::string emulator {mProvider->getEmulatorName()};
+@@ -356,7 +351,7 @@
+         writer.Key("file_name");
+         writer.String(mLocalSave.fileName.c_str());
+         writer.Key("slot");
+-        writer.String("autosave");
++        writer.String(mProvider->getSlot().c_str());
+         writer.Key("emulator");
+         writer.String(emulator.c_str());
+         if (!mLocalSave.contentHash.empty()) {
+@@ -418,7 +413,8 @@
+     Document doc;
+     doc.Parse(req.getContent().c_str());
+     if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("session_id") ||
+-        !doc["session_id"].IsInt()) {
++        !doc["session_id"].IsInt() || doc["session_id"].GetInt() <= 0 ||
++        !doc.HasMember("operations") || !doc["operations"].IsArray()) {
+         mLastError = "Unexpected RomM negotiate response format";
+         LOG(LogError) << "RomM save sync: " << mLastError;
+         return false;
+@@ -427,14 +423,20 @@
+     mSessionId = std::to_string(doc["session_id"].GetInt());
+     mOperation = SaveOperation();
+     bool seenSlot {false};
+-    if (doc.HasMember("operations") && doc["operations"].IsArray()) {
++    const auto invalidPlan = [&] {
++        mLastError = "RomM returned an incomplete or invalid save plan";
++        return false;
++    };
++    {
+         for (const auto& op : doc["operations"].GetArray()) {
+-            if (!op.IsObject())
+-                continue;
++            // Conflict copies don't participate in the active slot.
++            if (op.IsObject() && op.HasMember("slot") && op["slot"].IsNull()) continue;
++            if (!op.IsObject() || !op.HasMember("rom_id") || !op["rom_id"].IsInt() ||
++                op["rom_id"].GetInt() != mRomId || !op.HasMember("action") ||
++                !op["action"].IsString() || !op.HasMember("slot") || !op["slot"].IsString())
++                return invalidPlan();
+             SaveOperation operation;
+-            std::string action;
+-            if (op.HasMember("action") && op["action"].IsString())
+-                action = op["action"].GetString();
++            const std::string action {op["action"].GetString(), op["action"].GetStringLength()};
+             if (action == "upload")
+                 operation.type = SaveOperation::Type::UPLOAD;
+             else if (action == "download")
+@@ -443,24 +445,26 @@
+                 operation.type = SaveOperation::Type::CONFLICT;
+             else if (action == "delete")
+                 operation.type = SaveOperation::Type::SERVER_DELETED;
++            else if (action == "no_op")
++                operation.type = SaveOperation::Type::NO_OP;
+             else
+-                operation.type = SaveOperation::Type::NO_OP;
++                return invalidPlan();
+             if (op.HasMember("save_id") && op["save_id"].IsInt())
+                 operation.saveId = op["save_id"].GetInt();
+             if (op.HasMember("rom_id") && op["rom_id"].IsInt())
+                 operation.romId = op["rom_id"].GetInt();
+             if (op.HasMember("slot") && op["slot"].IsString())
+-                operation.slot = op["slot"].GetString();
++                operation.slot = std::string(op["slot"].GetString(), op["slot"].GetStringLength());
+             if (op.HasMember("file_name") && op["file_name"].IsString())
+                 operation.fileName = op["file_name"].GetString();
+             if (op.HasMember("server_content_hash") && op["server_content_hash"].IsString())
+-                operation.serverContentHash = op["server_content_hash"].GetString();
++                operation.serverContentHash = std::string(op["server_content_hash"].GetString(), op["server_content_hash"].GetStringLength());
+             if (op.HasMember("server_updated_at") && op["server_updated_at"].IsString())
+                 operation.serverUpdatedAt = op["server_updated_at"].GetString();
+             operation.localUpdatedAt = mLocalSave.updatedAt;
+             std::string emulator;
+             if (op.HasMember("emulator") && op["emulator"].IsString())
+-                emulator = op["emulator"].GetString();
++                emulator = std::string(op["emulator"].GetString(), op["emulator"].GetStringLength());
+             std::string reason;
+             if (op.HasMember("reason") && op["reason"].IsString())
+                 reason = op["reason"].GetString();
+@@ -474,21 +478,30 @@
+                                                                     operation.serverContentHash)
+                           << " (" << reason << ")";
+ 
+-            if (operation.slot != "autosave" || operation.romId != mRomId)
++            if (operation.slot != mProvider->getSlot() || operation.romId != mRomId)
+                 continue;
+             const std::string expected {mProvider->getEmulatorName()};
+             if (seenSlot || expected.empty() || emulator != expected ||
+                 (op.HasMember("core") && !op["core"].IsNull() &&
+-                 (!op["core"].IsString() || op["core"].GetString() != expected))) {
++                 (!op["core"].IsString() || std::string_view(op["core"].GetString(), op["core"].GetStringLength()) != expected))) {
+                 mLastError = "Ambiguous or incompatible RomM save. Both copies left untouched.";
+                 LOG(LogError) << mLastError;
+                 return false;
+             }
++            const bool remote = action == "download" || action == "conflict" || action == "no_op";
++            if ((action != "download" && !mLocalSave.exists) ||
++                (remote && (operation.saveId <= 0 || operation.serverContentHash.size() != 32 ||
++                            operation.serverContentHash.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)) ||
++                (action == "no_op" && operation.serverContentHash != mLocalSave.contentHash))
++                return invalidPlan();
+             seenSlot = true;
+             mOperation = std::move(operation);
+         }
+     }
+ 
++    // Empty operations are legitimate only for the first launch without a save.
++    if (mLocalSave.exists && !seenSlot)
++        return invalidPlan();
+     LOG(LogInfo) << "RomM save sync: negotiated session " << mSessionId;
+     return true;
+ }
+@@ -651,12 +664,12 @@
+         return false;
+     }
+ 
+-    int uploadedSaveId {0};
+-    {
+-        Document doc;
+-        doc.Parse(response.body.c_str());
+-        if (!doc.HasParseError() && doc.IsObject() && doc.HasMember("id") && doc["id"].IsInt())
+-            uploadedSaveId = doc["id"].GetInt();
++    const int uploadedSaveId = Retrobox::confirmedUpload(
++        response.body, operation.romId, archive ? "" : operation.slot,
++        mProvider->getEmulatorName(), mLocalSave.contentHash);
++    if (uploadedSaveId <= 0) {
++        mLastError = "Upload not confirmed by RomM; local save kept";
++        return false;
+     }
+     LOG(LogInfo) << "RomM save sync: uploaded save for rom " << operation.romId << " slot \""
+                  << (archive ? "" : operation.slot) << "\" as server save " << uploadedSaveId
+@@ -724,15 +737,12 @@
+         discardTemp();
+         return false;
+     }
+-    if (!operation.serverContentHash.empty() && !isZipFile(tempPath)) {
+-        if (Utils::Math::md5Hash(tempPath, true) != operation.serverContentHash) {
+-            LOG(LogError) << "RomM save sync: downloaded save " << operation.saveId
+-                          << " hash mismatch";
+-            discardTemp();
+-            return false;
+-        }
+-    }
+-
++    if (operation.serverContentHash.empty() || !Retrobox::validPayload(tempPath) ||
++        Utils::Math::md5Hash(tempPath, true) != operation.serverContentHash) {
++        LOG(LogError) << "RomM save sync: invalid payload or content mismatch";
++        discardTemp();
++        return false;
++    }
+     const bool installed {mProvider->installDownload(tempPath)};
+     discardTemp();
+     if (!installed)
+@@ -744,7 +754,8 @@
+     }
+ 
+     // The ledger row this upserts is what stops the server offering the same download again.
+-    if (!markDownloaded(operation.saveId, mLocalSave.contentHash))
++    if (!mLocalSave.exists || mLocalSave.contentHash != operation.serverContentHash ||
++        !markDownloaded(operation.saveId, mLocalSave.contentHash))
+         return false;
+ 
+     LOG(LogInfo) << "RomM save sync: downloaded save " << operation.saveId << " as \""
+--- a/es-app/src/RomM/SaveSync/RomMSaveSyncManager.cpp
++++ b/es-app/src/RomM/SaveSync/RomMSaveSyncManager.cpp
+@@ -4,6 +4,7 @@
+ //  RomMSaveSyncManager.cpp
+ //
+ 
++#include "RomM/SaveSync/Retrobox.h"
+ #include "RomM/SaveSync/RomMSaveSyncManager.h"
+ 
+ #include "FileData.h"
+@@ -48,7 +49,7 @@
+     FileData* source {game->getSourceFileData()};
+     if (source->metadata.get("rommremote") == "true")
+         return 0;
+-    const int romId {std::atoi(source->metadata.get("rommid").c_str())};
++    const int romId {Retrobox::romId(source->metadata.get("rommid"))};
+     if (romId <= 0)
+         return 0;
+     if (!RomMSaveProvider::isSupported(source))
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -8,6 +8,7 @@
+ //  (launching initiated in ViewController).
+ //
+ 
++#include "RomM/SaveSync/Retrobox.h"
+ #include "FileData.h"
+ 
+ #include "AudioManager.h"
+@@ -2004,6 +2005,10 @@
+ 
+ #if !defined(__ANDROID__)
+     // Replace the remaining variables with their actual values.
++    // Only a numeric RomM ID goes into the shell command, never raw metadata.
++    if (command.find("%RETROBOXID%") != std::string::npos)
++        command = Utils::String::replace(command, "%RETROBOXID%",
++            std::to_string(Retrobox::romId(getSourceFileData()->metadata.get("rommid"))));
+     command = Utils::String::replace(command, "%ROM%", romPath);
+     command = Utils::String::replace(command, "%BASENAME%", baseName);
+     command = Utils::String::replace(command, "%FILENAME%", fileName);
+--- a/es-app/src/views/ViewController.cpp
++++ b/es-app/src/views/ViewController.cpp
+@@ -10,6 +10,7 @@
+ //  Displays a dialog when there are no games found on startup.
+ //
+ 
++#include "RomM/SaveSync/Retrobox.h"
+ #include "views/ViewController.h"
+ 
+ #include "ApplicationUpdater.h"
+@@ -42,6 +43,7 @@
+ #include "guis/GuiTextEditPopup.h"
+ #include "utils/LocalizationUtil.h"
+ #include "utils/StringUtil.h"
++#include "utils/FileSystemUtil.h"
+ #include "views/GamelistView.h"
+ #include "views/SystemView.h"
+ 
+@@ -1055,6 +1057,42 @@
+         return;
+     }
+ 
++    // Check on each launch, including titles just downloaded or opened via a collection.
++    FileData* source {game->getSourceFileData()};
++    const auto reject = [this](const std::string& reason) {
++        mWindow->setBlockInput(false);
++        mWindow->setGameLaunched(nullptr);
++        mWindow->queueInfoPopup(reason, 6000);
++    };
++    const auto& metadataId = source->metadata.get("rommid");
++    const int id = Retrobox::romId(metadataId);
++    const bool native = Retrobox::isNative(source->getSystemName());
++    if (native || (!metadataId.empty() && metadataId != "0")) {
++        if (!id || !RomMSaveSyncManager::getInstance()->getSyncedRomId(source)) {
++            reject(_("PAIR ROMM AND LINK THIS GAME BEFORE PLAYING."));
++            return;
++        }
++    }
++    if (!native) {
++        const std::string stem {Utils::FileSystem::getStem(source->getPath())};
++        const std::string parent {Utils::FileSystem::getFileName(Utils::FileSystem::getParent(source->getPath()))};
++        for (FileData* other : source->getSystem()->getRootFolder()->getFilesRecursive(GAME)) {
++            if (other != source && other->metadata.get("rommremote") != "true" &&
++                Utils::FileSystem::getStem(other->getPath()) == stem &&
++                Utils::FileSystem::getFileName(Utils::FileSystem::getParent(other->getPath())) == parent) {
++                reject(_("TWO GAMES SHARE THE SAME SAVE NAME. RENAME ONE BEFORE PLAYING."));
++                return;
++            }
++        }
++        const char* home = std::getenv("HOME");
++        if (!home || parent.empty() || parent == ".." || stem.empty() ||
++            !Retrobox::bindSave(std::filesystem::path(home) / "saves" / parent / (stem + ".srm"), id)) {
++            reject(_("SAVE NAME ALREADY IN USE OR UNVERIFIED. CHECK THE LOCAL SAVE FIRST."));
++            return;
++        }
++    }
++    mWindow->setGameLaunched(game);
++
+     // Disable text scrolling and stop any Lottie animations. These will be enabled again in
+     // FileData upon returning from the game.
+     mWindow->setAllowTextScrolling(false);
+@@ -1119,16 +1157,13 @@
+     }
+ 
+     if (saveSyncRomId != 0) {
+-        // Being offline shouldn't stop anyone playing, so the local save is used as it is. The
+-        // launch waits a moment, as the emulator would otherwise cover the popup straight away.
+         if (!saveSync->getLastError().empty()) {
+-            mWindow->queueInfoPopup(
+-                Utils::String::format(_("COULDN'T SYNC THE SAVE FOR '%s' WITH ROMM, PLAYING WITH "
+-                                        "THIS DEVICE'S SAVE"),
+-                                      Utils::String::toUpper(game->metadata.get("name")).c_str()),
+-                4000);
+-            setAnimation(new LambdaAnimation([](float t) {}, 2500), 0,
+-                         [this, game] { startGame(game); });
++            mWindow->closeLaunchScreen();
++            mWindow->setBlockInput(false);
++            mWindow->setAllowTextScrolling(true);
++            mWindow->setAllowFileAnimation(true);
++            mWindow->setGameLaunched(nullptr);
++            mWindow->queueInfoPopup(_("ROMM SAVE SYNC FAILED. CHECK BOTH SAVES BEFORE RETRYING."), 6000);
+             return;
+         }
+         if (saveSync->getResult().outcome == RomMSaveSync::SaveSyncResult::Outcome::CONFLICT) {
+@@ -1512,7 +1547,7 @@
+ 
+             int64_t sizeBytes {0};
+             RomMCache::getInstance().findCachedSize(
+-                atoi(remoteGame->metadata.get("rommid").c_str()), sizeBytes);
++                Retrobox::romId(remoteGame->metadata.get("rommid")), sizeBytes);
+             const std::string message {
+                 Utils::String::format(_("THIS GAME IS NOT INSTALLED\nDOWNLOAD FROM ROMM NOW? (%s)"),
+                                       RomMUtils::formatByteSize(sizeBytes).c_str())};
+@@ -1523,7 +1558,6 @@
+         }
+         else {
+             launch(mGameToLaunch);
+-            mWindow->setGameLaunched(mGameToLaunch);
+             mGameToLaunch = nullptr;
+         }
+     }
+--- a/es-app/src/RomM/SaveSync/Providers/RomMSigilSaveProvider.cpp
++++ b/es-app/src/RomM/SaveSync/Providers/RomMSigilSaveProvider.cpp
+@@ -4,6 +4,7 @@
+ //  RomMSigilSaveProvider.cpp
+ //
+ 
++#include "RomM/SaveSync/Retrobox.h"
+ #include "RomM/SaveSync/Providers/RomMSigilSaveProvider.h"
+ 
+ #include "FileData.h"
+@@ -211,7 +212,7 @@
+     {
+         RomMCache::CachedRom rom;
+         const bool cached {RomMCache::getInstance().findCachedRom(
+-            std::atoi(game->metadata.get("rommid").c_str()), rom)};
++            Retrobox::romId(game->metadata.get("rommid")), rom)};
+         const std::string name {
+             sanitizeLikeArgosy(cached ? rom.fsName : Utils::FileSystem::getFileName(contentPath))};
+         // A multi-file rom's name is its folder's, which has no extension to drop.
+@@ -427,9 +428,12 @@
+     if (!mCollects) {
+         if (mPrimaryPath.empty())
+             return false;
+-        return moveFile(filePath, mRoot.path + "/" + mPrimaryPath);
+-    }
+-
++        const std::string target {mRoot.path + "/" + mPrimaryPath};
++        return Retrobox::backupRaw(target, filePath) && moveFile(filePath, target);
++    }
++
++    // Retrobox only syncs raw, single-file saves through this provider.
++    if (std::getenv("RETROBOX_NATIVE")) return false;
+     // Sigil restores from the unit's bytes, writing each of its files itself.
+     std::vector<uint8_t> data;
+     if (!readFile(filePath, data)) {
+--- a/es-core/src/HttpReq.cpp
++++ b/es-core/src/HttpReq.cpp
+@@ -296,16 +296,17 @@
+     }
+ #endif
+ 
+-    // Add the handle to the multi. This is done in pollCurl(), running in a separate thread.
+-    std::unique_lock<std::mutex> handleLock {sHandleMutex};
+-    sAddHandleQueue.push(mHandle);
+-    handleLock.unlock();
+-
++    // Register before publishing the handle. A loopback/LAN response can finish
++    // on the poll thread before curl_multi_wakeup() returns to this thread.
++    {
++        std::unique_lock<std::mutex> requestLock {sRequestMutex};
++        sRequests[mHandle] = this;
++    }
++    {
++        std::unique_lock<std::mutex> handleLock {sHandleMutex};
++        sAddHandleQueue.push(mHandle);
++    }
+     curl_multi_wakeup(sMultiHandle);
+-
+-    std::unique_lock<std::mutex> requestLock {sRequestMutex};
+-    sRequests[mHandle] = this;
+-    requestLock.unlock();
+ }
+ 
+ HttpReq::~HttpReq()

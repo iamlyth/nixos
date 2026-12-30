@@ -1,0 +1,128 @@
+# Retrobox — standalone RomM client for NixOS
+
+Experimental, opt-in, x86_64-linux. This builds [ES-DE with RomM and Sigil](https://gitlab.com/edoren/emulationstation-de/-/tree/1434d5785182cfe3a658131f9b460ff9f9f15cd6) from source, plus RetroArch, the selected libretro cores and optional standalone emulators. It does not launch or migrate RetroDECK. The flake exports `nixosModules.retrobox`; no host imports it by default.
+
+## Try it without switching NixOS generations
+
+On a graphical x86_64 NixOS desktop with flakes enabled:
+
+```sh
+XDG_DATA_HOME="$HOME/.local/share/retrobox-trial" nix run github:iamlyth/nixos/retrobox#retrobox
+```
+
+This builds ES-DE from source the first time. It does not enable a service, change the Wolf broker or import RetroDECK. The trial stores its own files in `~/.local/share/retrobox-trial/retrobox`. Use the same command to resume it. For a permanent desktop + TV installation use the module below and pair fresh profiles. The trial is a real RomM client: once paired it can write cloud saves. Start with a disposable game, not an irreplaceable save.
+
+## Enable on one computer
+
+Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` together. For a host file under `hosts/`, the minimal example is:
+
+```nix
+{
+  imports = [ ../modules/repo/retrobox.nix ];
+  programs.retrobox = {
+    enable = true;
+    # Optional first-run URL; leave unset to enter it at pairing.
+    # server = "https://romm.example.org";
+    # Set the numeric ID of a regular RomM collection to narrow the remote list.
+    # collectionId = 42;
+    # systems = [ "gb" "gbc" "gba" "nes" "psx" "n64" ];  # default
+  };
+}
+```
+
+Alternatively import `inputs.<your-input>.nixosModules.retrobox` from the parent flake. In a Git-backed flake, track the module **and its sibling directory**. Use the same nixpkgs revision and system selection on all clients. The tested unstable revision is `dc6ea0273c338051f4e9a3cbfc6f6525e1a04aa0`. Build the launcher alone before a switch: `nix build .#nixosConfigurations.<host>.config.programs.retrobox.package`. This does not activate a system. The app is `retrobox` or **Retrobox** in the application menu.
+
+1. On an empty library choose **ROMM**. Otherwise use **ROMM INTEGRATION → LOGIN SETTINGS**. Set the server URL and choose **START PAIR**. Use the same RomM account but pair each computer and the Wolf profile separately. Keep credentials out of Nix. A configured URL seeds new profiles; it does not replace existing tokens.
+2. Refresh the library. A regular collection ID restricts remote listing; it does not delete local files, continuously mirror a collection, or retroactively unpair installed games. Set it before the first sync. Downloads are on demand on the laptop and desktop. Only single-file games with the extensions below are offered. No archives or multi-file games.
+3. Keep the exact same RomM ROM record and revision. Keep the downloaded filename; the displayed title comes from RomM, with disambiguation for duplicates. Initial local matching is by filename, not hash. Two installed games in the same save directory with the same filename stem (e.g. `Game.n64` and `Game.z64`) are blocked before launch or save sync. Keep only one image or give each a distinct name in RomM before downloading. Do not point this at an existing renamed game directory. No RetroDECK saves, settings, or themes are imported.
+4. Use an **in-game save**, not an emulator state. ES-DE negotiates the appropriate save slot before launch and after game exit. Exit to ES-DE and allow upload to finish before disconnecting or opening another client. Select the matching browser core and save, not an older state. A failed pre-launch sync blocks a linked game, including browser-compatible cores. Check which copy is current before retrying. A stale upload is not force-retried. Review explicit conflicts before choosing a copy. There is no global multiplayer lock across devices.
+
+## PSX and N64
+
+These are included by default. An explicit `systems` list replaces the default; add `"psx"` and `"n64"` to that list. For **only** these two set `programs.retrobox.systems = [ "psx" "n64" ];`.
+
+- **PlayStation:** use `pcsx_rearmed` in RomM and one self-contained `.chd` per game. The first memory card is a per-game `.srm`; slot 2 is off. No automatic conversion of DuckStation saves or importing shared cards. Exclude multi-disc games: an individual disc CHD may be listed but there is no disc-set grouping or shared card across discs. No BIN/CUE, M3U or PBP support in this profile. HLE worked for the test disc. No BIOS is included; games needing firmware require your own compatible BIOS under each profile's `system/` directory. See [PCSX ReARMed firmware](https://docs.libretro.com/library/pcsx_rearmed/#bios).
+- **Nintendo 64:** use `mupen64plus_next` in RomM, not `parallel_n64`. Set player 1 to Memory Pak for games using it. The core stores cartridge saves and Controller Paks together in the same game-specific `.srm`. Do not substitute separate `.eep`, `.mpk` or `.fla` files. SRAM and a player-one Controller Pak write were tested independently; EEPROM and FlashRAM were preserved as bytes, not separately exercised by a game.
+- The isolated profile regenerates its core options at startup and ignores per-game overrides to keep the save layout stable. The optional Qt desktop menu is disabled; ES-DE and RetroArch's in-game menu remain available. Audio, firmware-dependent titles and physical controllers still need a real device test.
+
+## Tested EmulatorJS format combinations
+
+| System | Core slug | File | Test save bytes |
+| --- | --- | --- | ---: |
+| Game Boy | `gambatte` | `.gb` | 8192 |
+| Game Boy Color | `gambatte` | `.gbc` | 8192 |
+| Game Boy Advance | `mgba` | `.gba` | 32768 |
+| NES | `fceumm` | `.nes` | 8192 |
+| PlayStation | `pcsx_rearmed` | `.chd` (single disc) | 131072 |
+| Nintendo 64 | `mupen64plus_next` | `.z64`, `.n64`, `.v64` | 296960 |
+| SNES (opt-in) | `snes9x` | `.sfc`, `.smc` | 8192 |
+
+For SNES, include `"snes"` in `systems` and allow `libretro-snes9x` in the host's existing unfree policy. The module does not relax that policy. Genesis Plus GX remains **native-only**: its browser probe truncated 8192 bytes to 2 using post-boot injection. These are tested examples, not restrictions on the size of a save. Clock/RTC sidecars and save states are outside the interoperability claim. Keep clock-dependent games out of the pilot collection.
+
+## Native save cloud — optional systems
+
+Enable the same systems on each NixOS client. `systems` **replaces** the default. For the six defaults plus all four sixth-generation consoles, Wii and PSP:
+
+```nix
+programs.retrobox.systems = [
+  "gb" "gbc" "gba" "nes" "psx" "n64"
+  "dreamcast" "ps2" "gc" "xbox" "wii" "psp"
+  # Optional, with the corresponding unfree permissions:
+  # "snes" "megadrive" "gamegear" "mastersystem"
+];
+```
+
+Use one linked, single-file RomM entry per game. **Pair each device separately to the same RomM account** and keep the same server, ROM ID, filename, region and revision. Only the desktop manages the shared ROM files for Wolf. Local games with no RomM ID are refused by the native launcher. The title displayed by ES-DE is independent of the file. No automatic import of an existing card, RetroDECK save, or emulator profile.
+
+| System key | Emulator | Accepted images | Portable content per RomM game |
+| --- | --- | --- | --- |
+| `dreamcast` | Flycast | CHD | [Per-game VMUs](https://github.com/flyinghead/flycast/blob/b515623c6a88a10b76417891119cbe5c02faee23/shell/libretro/oslib.cpp#L40-L68), not the system flash |
+| `ps2` | PCSX2 | ISO, CHD | Private memory-card directory, one active card |
+| `gc` | Dolphin | ISO, GCM, RVZ | Slot A GCI folder, no shared card |
+| `xbox` | xemu (experimental) | Xbox disc ISO | Bounded changes to the private HDD's E: partition; see below |
+| `wii` | Dolphin | ISO, RVZ, WBFS | Disc title's `data/` only, not the NAND, SD or system titles |
+| `psp` | PPSSPP | ISO, CSO | [Memory stick](https://github.com/hrydgard/ppsspp/blob/ee224a78aaec4f103eb1fc0cc41f6273b3336f10/libretro/libretro.cpp#L1270-L1315) `PSP/SAVEDATA` only; the matching assets ship in the Nix package |
+| `megadrive` | Genesis Plus GX | MD, GEN, BIN | Per-game battery save |
+| `mastersystem` | Genesis Plus GX | SMS | Per-game battery save |
+| `gamegear` | Genesis Plus GX | GG | Per-game battery save |
+
+The last three need `libretro-genesis-plus-gx` allowed by the host. A game must actually write persistent data. Games requiring multiple discs, saves shared between titles, console-bound data, clocks and save states are not covered.
+
+### How the two save formats coexist
+
+- **Browser-compatible systems** use the ordinary `autosave` slot and matching core. Each paired `.srm` is bound to its RomM game by a sibling `.srm.rommid`. An existing unmarked save or a different ID blocks the launch even if the old ROM was removed. Back up the save and marker outside the profile and inspect their origin; do not relabel them to bypass the check. A downloaded replacement cannot be a ZIP or shorter than the current save. The prior raw file is copied to `.srm.previous` before replacement. Use EmulatorJS only for the tested combinations above. A browser listing a system does not establish save compatibility.
+- **Native systems** use the same ES-DE pairing and [RomM save API](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/backend/endpoints/saves.py), with slot `retrobox-v1` and emulator/core `retrobox-<system>-v1`. Each `.sav` is a Retrobox bundle, **not** raw SRAM, an EmulatorJS save, or a RomM streaming-container card. Only other Retrobox clients should open it. Don't select it in the browser. No browser patches or extra server-side daemon are required.
+- The paired launcher negotiates before play and on return to ES-DE. It checks the upload receipt against the ROM, slot, emulator and content hash, including the null slot used by conflict archives. Native games require a linked ROM and a paired device with a server ID. A missing device cannot launch them offline. It skips other slots and rejects ambiguous or mismatched saves. A failed native pre-launch sync blocks play; a failed upload leaves the local copy. Don't switch devices until the upload succeeds. On conflict choose **Keep Both** to archive the local copy and play RomM's. There is no background queue while ES-DE is closed, nor a cross-machine session lock. A server must support device pairing, negotiation, hashes and named slots. Check [server comparison semantics](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/backend/handler/sync/comparison.py) and the server/proxy upload limit before using large cards.
+
+### Firmware and private data
+
+Paths below are relative to the **Retrobox profile**, not the ROM library. Supply your own firmware on each client, including the separate TV profile; never put firmware, account tokens or disks in the Nix store. For PS2 put exactly one BIOS `.bin` in `system/ps2/`. Optional Dreamcast firmware belongs under `system/dc/`. No firmware is distributed here.
+
+**Xbox is an experimental disk adapter, not a save-file extractor.** In `system/xbox/` provide `Complex.bin`, `mcpx_1.0.bin`, and an identical, pristine stock-layout `xbox_hdd.raw` on every client. Use a raw disk with FATX E: and empty user/game data, not a used personal disk or QCOW image. Provision matching local `eeprom.bin` before first play if required for a console-bound save. xemu uses a per-game working copy: allow disk space for the clone and time for the scan. The delta is capped at 32 MiB, bound to the exact template and limited to E: changes. It can include filesystem metadata, deleted content and other non-save writes to E:. No entire disk, C:, BIOS, MCPX or EEPROM is intentionally uploaded. Do not enable it if that scope is unacceptable.
+
+### Interrupted sessions
+
+The private folder is `native/<system>/<RomM-ID>/` under the profile. Only `current.sav` goes to RomM. `previous.sav` holds one prior version, `removed.sav` a server-deleted copy, `local/` the emulator setup and `pending/` the active save tree. The versioned bundle carries the system, ID, relative file names, lengths and SHA-256 checksum. There is a 256 MiB bundle limit and a 4,096-file limit. A damaged, redirected, oversized or unfinished save fails closed. A clean exit cannot replace a populated save with an empty tree, a zero-length replacement, or a shortened fixed-size card. An Xbox disk that resets to its pristine template is retained for inspection. The native provider runs the same checksum and record validation before accepting a download as it does before opening a game.
+
+If the game or stream dies, stop both the emulator and ES-DE, **back up that whole game folder**, and inspect `pending/`. If it contains the progress you want, run `retrobox --recover-save <system> <RomM-ID>` locally (inside the TV runner, `retrobox --wolf --recover-save <system> <RomM-ID>`). This rebuilds the local bundle only. Reopen ES-DE to negotiate with RomM. If you deliberately prefer the last clean copy, move `pending/` outside that folder **after backing it up**. A leftover `local/xbox.raw` needs manual inspection; the automatic recovery command will not import or delete it. Never copy an entire paired profile to another device.
+
+## Wolf is another client, not the desktop's save directory
+
+Only on the existing Wolf broker host, with this repository's `wolfmodule` enabled, add `programs.retrobox.wolf.enable = true;` and set `programs.retrobox.wolf.libraryUser` to the local account that downloads ROMs. Choose this arrangement **before first launch**; existing profiles keep their original ROM directory. The desktop populates `/var/lib/retrobox/roms`; the TV runner reads that same directory read-only. The laptop downloads its own copies. The TV needs outbound connectivity and DNS for RomM, so the new runner uses a Docker bridge, unlike the existing offline RetroDECK runner. Only the new runner gets the Retrobox launcher and its Nix closure. No existing TV app or personal desktop session is used as a fallback.
+
+Desktop and laptop profiles: `$XDG_DATA_HOME/retrobox` (normally `~/.local/share/retrobox`). Wolf: `~/retrobox` within the separate persistent `WolfRetrobox` runner home. Each owns its pairing, gamelists and its own `saves/<system>/<stem>.srm` or `native/<system>/<RomM-ID>/`. Start on desktop, then pair the TV against the same account. Refresh the TV library after installing games on desktop. A profile lock rejects a second session against the same local profile.
+
+Enabling or removing the TV hook changes `wolf.service`; switch generations only when nobody is streaming. To withdraw the app, disable the option in a later generation while the broker can stop normally. The removal hook matches only its own marker. It does not delete the profiles or ROMs.
+
+## Verification boundary
+
+- Built the default launcher plus two-system (PSX/N64) and seven-system desktop launchers and the seven-system TV launcher against pinned nixpkgs in a disposable store. ES-DE 3.5.0 (r52) opened original PSX and N64 test programs in both standalone and `--wolf` modes under Xvfb. Each loaded a browser-written save, changed the expected byte, wrote to its own profile and returned to ES-DE. TV test used a read-only library, not a live stream.
+- Original test programs incremented a counter in patterned save data. Nix RetroArch 1.22.2 → Chromium EmulatorJS 4.2.3 → Nix RetroArch produced 3 → 4 → 5 on all seven systems; all other bytes were identical. This exercised the [browser load/restart sequence](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/frontend/src/app/_rom/_ejs/emulatorJSRuntime.ts#L256-L279), **not** a signed-in server. Core filters are based on [RomM's negotiation API](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/backend/endpoints/sync/__init__.py#L265-L299).
+- Built the expanded desktop and TV packages with all 16 systems, the defaults, and a 12-system configuration without unfree packages. An original Genesis SRAM probe ran through the packaged ES-DE and RetroArch on the desktop and again under `--wolf` with read-only ROMs. A direct transfer of `current.sav` between isolated profiles preserved all 8,192 SRAM bytes except for the one deliberate counter increment. This bypassed the network; it is **not** evidence of Genesis browser support. The provider was tested with the pinned ES-DE filesystem and hashing code. RomM's comparison routines were checked offline, not against a live database.
+- The rebuilt ES-DE 3.5.0 (r52) passed both HTTP handoffs below. The default desktop launcher (NES raw save) and expanded launcher (Genesis native bundle) each uploaded, played, and uploaded again; a separate Wolf profile downloaded, acknowledged, played and uploaded. Only the expected game counter byte changed in each 8,192-byte payload. These were isolated local runs, not a live Moonlight session or an authenticated RomM server test.
+- `tests/retrobox_contract.py` is a **separate integration harness**, not part of unit discovery. It uses an in-memory HTTP test double on isolated loopback, not a RomM database. It drives the packaged ES-DE and RetroArch with Xvfb/XTest; `ok` checks multipart upload, launch and exit, then another device’s negotiation, download, acknowledgment and upload. `raw-ok` checks the same path for NES with a raw `.srm`. Negative modes: `unpaired`, `no-device`, `invalid-id`, `collision`, `raw-reused`, `malformed`, `bad-ack`, `wrong-ack`, `raw-zip`, `corrupt`, `stale`, `conflict`. Run only in a fresh disposable network/mount namespace with `RETROBOX_TEST_SANDBOX=1`, empty `/build`, private `/tmp`, working software GL, and no host display or credentials. Use `python3 tests/retrobox_contract.py --make-cart /path/to/probe.md` to create the original test cartridge; bind it read-only at the documented location in the script. Use the all-systems builds for both clients (the default launcher also works for the raw desktop case); `DESKTOP_BUNDLE` is the `bundle` in the launcher’s generated JSON. Never point this harness at your real library.
+- The native provider and bundle tests cover two local clients, wrong-game rejection, truncated and unsafe downloads, interruption, unchanged files, backups and isolated emulator directories. The Xbox tests use synthetic disks. PCSX2 configuration generation and the DolphinTool header CLI were checked with the packaged binaries. No commercial discs, console firmware, real Xbox HDD or live server were used. The four sixth-generation game paths, Wii and PSP still need real-game handoff tests.
+- From the extracted ZIP: `python3 -B -Werror -m unittest discover -s tests -v` (Python 3.13+). No BIOS or server required for the included adapter tests.
+- The C++ guard test uses the pinned ES-DE source's `external/rapidjson/include` headers. From the repo root: `d=$(mktemp -d) && c++ -std=c++17 -Imodules/repo/retrobox -isystem "$ES_DE_SRC/external/rapidjson/include" tests/retrobox_guards.cpp -o "$d/check" && (cd "$d" && ./check)`.
+- From the parent repository: `uv run --no-project --with tomlkit python -B -Werror -m unittest discover -s tests -v`. Tests use a copy of the Wolf seed, never a live config.
+- **Before trusting real saves:** back up a disposable game's save. Confirm your installed RomM server supports device pairing, save negotiation and the core fields. Verify the collection and clean titles, then play browser → laptop → desktop → Wolf → browser. Check a distinct device and current save after each handoff, plus controller exit, audio, reconnect, offline and conflict handling. Do not use an irreplaceable save for the first test.

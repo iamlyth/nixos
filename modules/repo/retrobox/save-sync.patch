@@ -1,0 +1,177 @@
+--- a/es-app/src/RomM/SaveSync/RomMSaveSync.cpp
++++ b/es-app/src/RomM/SaveSync/RomMSaveSync.cpp
+@@ -374,8 +374,14 @@
+     writer.StartArray();
+     writer.Int(mRomId);
+     writer.EndArray();
+-    // No "emulators" filter: the upload endpoint's 409 check spans every emulator in the slot,
+-    // so a filtered plan can miss the newest save and push a stale one over it.
++    // RomM's legacy saves key on emulator; snapshot channels also record the core.
++    // Send both even when there is no local save yet.
++    for (const char* key : {"emulators", "cores"}) {
++        writer.Key(key);
++        writer.StartArray();
++        writer.String(emulator.c_str());
++        writer.EndArray();
++    }
+     writer.EndObject();
+ 
+     LOG(LogDebug) << "RomM save sync: negotiate request: " << buffer.GetString();
+@@ -420,6 +426,7 @@
+ 
+     mSessionId = std::to_string(doc["session_id"].GetInt());
+     mOperation = SaveOperation();
++    bool seenSlot {false};
+     if (doc.HasMember("operations") && doc["operations"].IsArray()) {
+         for (const auto& op : doc["operations"].GetArray()) {
+             if (!op.IsObject())
+@@ -467,16 +474,17 @@
+                                                                     operation.serverContentHash)
+                           << " (" << reason << ")";
+ 
+-            if (operation.type == SaveOperation::Type::NO_OP)
++            if (operation.slot != "autosave" || operation.romId != mRomId)
+                 continue;
+-            // Only one save per game lives where the provider keeps it, the "autosave" slot this
+-            // client reports. Anything else would overwrite it or be uploaded under a wrong slot.
+-            if (operation.slot != "autosave" || operation.romId != mRomId ||
+-                mOperation.type != SaveOperation::Type::NO_OP) {
+-                LOG(LogDebug) << "RomM save sync: ignoring " << action << " for rom "
+-                              << operation.romId << " slot \"" << operation.slot << "\"";
+-                continue;
++            const std::string expected {mProvider->getEmulatorName()};
++            if (seenSlot || expected.empty() || emulator != expected ||
++                (op.HasMember("core") && !op["core"].IsNull() &&
++                 (!op["core"].IsString() || op["core"].GetString() != expected))) {
++                mLastError = "Ambiguous or incompatible RomM save. Both copies left untouched.";
++                LOG(LogError) << mLastError;
++                return false;
+             }
++            seenSlot = true;
+             mOperation = std::move(operation);
+         }
+     }
+@@ -499,31 +507,11 @@
+             }
+             if (!rejectedAsStale)
+                 break;
+-            // Without sync history for this device, negotiate plans uploads by timestamp alone,
+-            // but the upload endpoint refuses them unless the device has seen the slot's newest
+-            // save. Two unrelated histories are a conflict, not something a timestamp should
+-            // settle, and never a reason to force the upload.
+-            SaveOperation conflict {mOperation};
+-            conflict.type = SaveOperation::Type::CONFLICT;
+-            if (!findSlotHead(conflict) && conflict.saveId <= 0) {
+-                LOG(LogError) << "RomM save sync: couldn't find the save that blocked the "
+-                              << "upload for rom " << mOperation.romId;
+-                break;
+-            }
+-            if (!mLocalSave.contentHash.empty() &&
+-                conflict.serverContentHash == mLocalSave.contentHash) {
+-                // Recording the identical save as seen lets later uploads through.
+-                if (markDownloaded(conflict.saveId, mLocalSave.contentHash))
+-                    return true;
+-                break;
+-            }
+-            LOG(LogWarning) << "RomM save sync: treating the refused upload for rom "
+-                            << mOperation.romId << " as a conflict with server save "
+-                            << conflict.saveId;
+-            mConflict = conflict;
+-            mResult.outcome = Outcome::CONFLICT;
+-            mResult.conflict = {conflict.localUpdatedAt, conflict.serverUpdatedAt};
+-            return true;
++            // A stale upload doesn't identify the current snapshot. Never infer the
++            // winning save from the newest timestamp across unrelated core histories.
++            mLastError = "RomM rejected a stale save. Local copy kept; sync again before playing.";
++            LOG(LogError) << mLastError;
++            return false;
+         }
+         case SaveOperation::Type::DOWNLOAD:
+             if (!downloadSave(mOperation))
+@@ -611,6 +599,7 @@
+ 
+     std::string query {"?rom_id=" + std::to_string(operation.romId) +
+                        "&emulator=" + HttpReq::urlEncode(mProvider->getEmulatorName()) +
++                       "&core=" + HttpReq::urlEncode(mProvider->getEmulatorName()) +
+                        "&device_id=" + HttpReq::urlEncode(mDeviceId) +
+                        "&overwrite=" + (overwrite ? "true" : "false")};
+     if (!archive)
+@@ -778,67 +767,6 @@
+     return true;
+ }
+ 
+-bool RomMSaveSync::findSlotHead(SaveOperation& operation)
+-{
+-    HttpReq req {
+-        RomMUtils::joinUrl(mServerURL, "/api/saves?rom_id=" + std::to_string(operation.romId) +
+-                                           "&slot=" + HttpReq::urlEncode(operation.slot)),
+-        false,
+-        "",
+-        mToken,
+-        "",
+-        false};
+-    std::string error;
+-    if (!waitForAnyResponse(req, error)) {
+-        LOG(LogError) << "RomM save sync: failed to list the saves of rom " << operation.romId
+-                      << ": " << error;
+-        return false;
+-    }
+-    if (req.getHttpStatusCode() != 200) {
+-        LOG(LogError) << "RomM save sync: failed to list the saves of rom " << operation.romId
+-                      << " (HTTP " << req.getHttpStatusCode() << ")";
+-        return false;
+-    }
+-
+-    Document doc;
+-    doc.Parse(req.getContent().c_str());
+-    if (doc.HasParseError() || !doc.IsArray())
+-        return false;
+-
+-    const Value* head {nullptr};
+-    std::string headUpdatedAt;
+-    for (const auto& save : doc.GetArray()) {
+-        if (!save.IsObject() || !save.HasMember("id") || !save["id"].IsInt() ||
+-            !save.HasMember("updated_at") || !save["updated_at"].IsString())
+-            continue;
+-        // The server formats every timestamp the same way, so they order as strings.
+-        const std::string updatedAt {save["updated_at"].GetString()};
+-        if (head == nullptr || updatedAt > headUpdatedAt) {
+-            head = &save;
+-            headUpdatedAt = updatedAt;
+-        }
+-    }
+-    if (head == nullptr)
+-        return false;
+-
+-    operation.saveId = (*head)["id"].GetInt();
+-    operation.serverUpdatedAt = headUpdatedAt;
+-    operation.serverContentHash.clear();
+-    if (head->HasMember("content_hash") && (*head)["content_hash"].IsString())
+-        operation.serverContentHash = (*head)["content_hash"].GetString();
+-    if (head->HasMember("file_name") && (*head)["file_name"].IsString())
+-        operation.fileName = (*head)["file_name"].GetString();
+-    std::string emulator;
+-    if (head->HasMember("emulator") && (*head)["emulator"].IsString())
+-        emulator = (*head)["emulator"].GetString();
+-    LOG(LogDebug) << "RomM save sync: newest save in slot \"" << operation.slot << "\" of rom "
+-                  << operation.romId << " is " << operation.saveId << " (emulator \"" << emulator
+-                  << "\", updated " << headUpdatedAt << ", md5 "
+-                  << (operation.serverContentHash.empty() ? "-" : operation.serverContentHash)
+-                  << ")";
+-    return true;
+-}
+-
+ bool RomMSaveSync::markDownloaded(int saveId, const std::string& contentHash)
+ {
+     StringBuffer buffer;
+--- a/es-app/src/RomM/SaveSync/RomMSaveSync.h
++++ b/es-app/src/RomM/SaveSync/RomMSaveSync.h
+@@ -115,8 +115,6 @@
+                     bool archive = false,
+                     bool* rejectedAsStale = nullptr);
+     bool downloadSave(const SaveOperation& operation);
+-    // Points the operation at the newest save in its slot, whichever emulator wrote it.
+-    bool findSlotHead(SaveOperation& operation);
+     bool markDownloaded(int saveId, const std::string& contentHash);
+     bool deleteLocalSave(const SaveOperation& operation);
+ 

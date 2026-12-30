@@ -1,0 +1,82 @@
+--- a/es-app/src/RomM/RomMApiClient.cpp
++++ b/es-app/src/RomM/RomMApiClient.cpp
+@@ -16,6 +16,7 @@
+ #include "rapidjson/error/en.h"
+ 
+ #include <chrono>
++#include <cstdlib>
+ #include <cstdio>
+ #include <thread>
+ #include <unordered_set>
+@@ -289,6 +290,8 @@
+         std::string url {buildUrl("/api/roms?platform_ids=" + std::to_string(platformId) +
+                                   "&limit=" + std::to_string(pageSize) +
+                                   "&offset=" + std::to_string(offset))};
++        if (const char* collection = std::getenv("RETROBOX_COLLECTION_ID"))
++            url += "&collection_id=" + HttpReq::urlEncode(collection);
+         if (!updatedAfterUtc.empty())
+             url += "&updated_after=" + HttpReq::urlEncode(updatedAfterUtc);
+ 
+--- a/es-app/src/RomM/RomMLibrarySync.cpp
++++ b/es-app/src/RomM/RomMLibrarySync.cpp
+@@ -140,7 +140,8 @@
+     : mDoneSyncing {false}
+     , mSystemsAdded {0}
+     , mSystemsRemoved {0}
+-    , mForceFullResync {forceFullResync}
++    // Collection membership changes need not change a ROM's timestamp.
++    , mForceFullResync {forceFullResync || std::getenv("RETROBOX_COLLECTION_ID") != nullptr}
+     , mCurrentSystem {nullptr}
+     , mCurrentSystemProcessed {0}
+     , mCurrentSystemTotal {0}
+@@ -426,7 +427,10 @@
+         bool addedAny {false};
+ 
+         for (const auto& rom : result.roms) {
+-            if (rom.fsName.empty())
++            // Flat, uncompressed cartridge files only. Don't present a file we can't play.
++            if (rom.fsName.empty() || rom.hasMultipleFiles ||
++                !RomMUtils::hasExtension(system->getExtensions(),
++                                        Utils::FileSystem::getExtension(rom.fsName)))
+                 continue;
+             seenRomIds.insert(rom.id);
+ 
+@@ -508,6 +512,8 @@
+                     continue;
+                 }
+                 existingLocal->metadata.set("rommid", std::to_string(rom.id));
++                if (!displayName.empty())
++                    existingLocal->metadata.set("name", displayName);
+                 RomMUtils::mergeLastPlayed(existingLocal, rom.lastPlayed);
+                 continue;
+             }
+@@ -519,6 +525,9 @@
+                 continue;
+             }
+ 
++            // The TV can link an installed file above but cannot install remote entries.
++            if (std::getenv("RETROBOX_READ_ONLY"))
++                continue;
+             FileData* newGame {new FileData(GAME, desiredPath, system->getSystemEnvData(), system)};
+             newGame->metadata.set("name", displayName);
+             if (!rom.summary.empty())
+--- a/es-app/src/RomM/RomMDeviceAuthFlow.cpp
++++ b/es-app/src/RomM/RomMDeviceAuthFlow.cpp
+@@ -12,6 +12,7 @@
+ #include "Settings.h"
+ 
+ #include <chrono>
++#include <cstdlib>
+ #include <iomanip>
+ #include <random>
+ #include <sstream>
+@@ -88,7 +89,8 @@
+     RomMDeviceAuthClient::DeviceAuthInit init;
+     std::string error;
+ 
+-    if (!authClient.initDeviceAuth(getOrCreateDeviceIdentifier(), "ES-DE", init, error)) {
++    const char* device = std::getenv("RETROBOX_DEVICE");
++    if (!authClient.initDeviceAuth(getOrCreateDeviceIdentifier(), device ? device : "ES-DE", init, error)) {
+         mLastError = error;
+         LOG(LogWarning) << "RomM Device Pairing: Init failed for server \"" << mServerUrl
+                         << "\": " << mLastError;

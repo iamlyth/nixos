@@ -114,6 +114,8 @@
         };
     in
     {
+      nixosModules.retrobox = import ./modules/repo/retrobox.nix;
+
       nixosConfigurations = {
         mediaOS = mkSystem {
           hostModule = ./hosts/mediaOS.nix;
@@ -258,6 +260,15 @@
             ];
             format = "proxmox-lxc";
           };
+
+          # Standalone trial, using the module defaults without activating a host.
+          retrobox = (inputs.nixpkgs-unstable.lib.nixosSystem {
+            inherit system;
+            modules = [
+              self.nixosModules.retrobox
+              { programs.retrobox.enable = true; }
+            ];
+          }).config.programs.retrobox.package;
 
           # Standalone nvim, built from the same config home-manager uses.
           # `nix run .#nvim` or `nix build .#nvim`.

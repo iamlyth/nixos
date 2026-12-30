@@ -1,0 +1,148 @@
+{ config, lib, pkgs, ... }:
+let
+  cfg = config.programs.retrobox;
+  systems = builtins.fromJSON (builtins.readFile ./retrobox/systems.json);
+  selected = map (s: systems.${s}) cfg.systems;
+  cores = lib.unique (lib.catAttrs "core" selected);
+  native = lib.unique (lib.catAttrs "native" selected);
+  nativeLauncher = pkgs.writeShellScript "retrobox-native" ''
+    exec ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/native.py "$@"
+  '';
+  library = "/var/lib/retrobox/roms";
+  frontend = pkgs.callPackage ./retrobox/es-de.nix { };
+  bundle = pkgs.runCommand "retrobox-emulators" { } ''
+    mkdir -p "$out/bin" "$out/cores"
+    ln -s ${frontend}/bin/es-de "$out/bin/es-de"
+    ln -s ${pkgs.retroarch}/bin/retroarch "$out/bin/retroarch"
+    ln -s ${pkgs.retroarch-joypad-autoconfig}/share/libretro/autoconfig "$out/autoconfig"
+    ln -s ${pkgs.libretro-core-info}/share/retroarch/cores "$out/info"
+    ${lib.concatMapStringsSep "\n" (core:
+      let
+        name = if core == "mupen64plus_next" then "mupen64plus" else lib.replaceStrings [ "_" ] [ "-" ] core;
+        drv = pkgs.libretro.${name};
+      in ''
+        test -f ${drv}${drv.libretroCore}/${core}_libretro.so
+        ln -s ${drv}${drv.libretroCore}/${core}_libretro.so "$out/cores/"
+      '') cores}
+    ${lib.optionalString (native != [ ]) ''
+      ln -s ${nativeLauncher} "$out/bin/retrobox-native"
+    ''}
+    ${lib.optionalString (lib.elem "pcsx2-qt" native) ''
+      ln -s ${pkgs.pcsx2}/bin/pcsx2-qt "$out/bin/pcsx2-qt"
+    ''}
+    ${lib.optionalString (lib.elem "dolphin-emu" native) ''
+      ln -s ${pkgs.dolphin-emu}/bin/dolphin-emu "$out/bin/dolphin-emu"
+      test -x ${pkgs.dolphin-emu}/bin/dolphin-tool
+    ''}
+    ${lib.optionalString (lib.elem "xemu" native) ''
+      ln -s ${pkgs.xemu}/bin/xemu "$out/bin/xemu"
+    ''}
+    ${lib.optionalString (lib.elem "ppsspp" cores) ''
+      cp -r ${pkgs.libretro.ppsspp.src}/assets "$out/ppsspp-assets"
+      test -f "$out/ppsspp-assets/compat.ini"
+    ''}
+    for exe in "$out"/bin/*; do test -x "$exe"; done
+  '';
+  settings = pkgs.writeText "retrobox.json" (builtins.toJSON {
+    inherit bundle;
+    inherit (cfg) systems server collectionId;
+    host = config.networking.hostName;
+    library = if cfg.wolf.enable then library else null;
+  });
+  app = pkgs.writeShellScriptBin "retrobox" ''
+    export PATH=${lib.makeBinPath [ bundle pkgs.coreutils pkgs.bash ]}:$PATH
+    exec ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/runtime.py ${settings} "$@"
+  '';
+  desktop = pkgs.makeDesktopItem {
+    name = "retrobox";
+    desktopName = "Retrobox";
+    exec = "${app}/bin/retrobox";
+    icon = "applications-games";
+    categories = [ "Game" "Emulator" ];
+  };
+
+  # Only the new TV app gets a network namespace with outbound connectivity.
+  image = "ghcr.io/games-on-whales/xfce@sha256:27f7e64cbf7fda846d207a7e196bd1a223c5bc7e9e8a5e053638528c1577be16";
+  launcher = pkgs.replaceVars ./retrobox/wolf.sh {
+    package = app;
+    ca = pkgs.cacert;
+    mesa = pkgs.mesa;
+  };
+  closure = pkgs.closureInfo { rootPaths = [ app pkgs.cacert pkgs.mesa ]; };
+  python = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
+  register = "${python}/bin/python3 -I -B ${./retrobox/wolf.py} /var/lib/wolf/cfg/config.toml";
+in {
+  options.programs.retrobox = {
+    enable = lib.mkEnableOption "Retrobox, a standalone RomM ES-DE client";
+    server = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "Initial RomM URL without credentials. Leave empty to pair in ES-DE.";
+    };
+    collectionId = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      description = "Optional regular RomM collection ID to list. Downloads remain on demand.";
+    };
+    systems = lib.mkOption {
+      type = lib.types.listOf (lib.types.enum (builtins.attrNames systems));
+      default = [ "gb" "gbc" "gba" "nes" "psx" "n64" ];
+      description = "Selected Retrobox systems. Extra native save adapters are opt-in. SNES and Genesis Plus GX need unfree permission.";
+    };
+    package = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = app;
+      description = "Configured Retrobox launcher for standalone testing.";
+    };
+    wolf.enable = lib.mkEnableOption "a separate TV client on the existing Wolf broker";
+    wolf.libraryUser = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "Desktop account managing the ROMs shared read-only with the TV runner.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable (lib.mkMerge [
+    {
+      assertions = [
+        { assertion = cfg.systems != [ ] && cfg.systems == lib.unique cfg.systems;
+          message = "Retrobox needs at least one system and no duplicates."; }
+        { assertion = cfg.server == "" || builtins.match "https?://[^@?#[:space:]]+" cfg.server != null;
+          message = "Use a RomM http(s) URL without credentials or query parameters."; }
+      ];
+      environment.systemPackages = [ app desktop ];
+    }
+    (lib.mkIf cfg.wolf.enable {
+      assertions = [
+        { assertion = config.wolfmodule.enable or false;
+          message = "Retrobox TV needs the existing wolfmodule broker."; }
+        { assertion = config.users.users.${cfg.wolf.libraryUser}.isNormalUser or false;
+          message = "Set programs.retrobox.wolf.libraryUser to the local desktop account."; }
+      ];
+      systemd.tmpfiles.rules = [
+        "d /var/lib/retrobox 0755 root root -"
+        "d ${library} 0755 ${cfg.wolf.libraryUser} users -"
+      ];
+      systemd.services.wolf = {
+        preStart = lib.mkAfter ''
+          # Optional Retrobox TV hook
+          if running=$(docker ps -q --filter 'name=^/wolf$') && test -z "$running"; then
+            if ! ${register} remove; then
+              echo 'Retrobox TV: existing configuration left alone; skipping registration' >&2
+            elif timeout 10s docker image inspect ${image} >/dev/null 2>&1 || timeout -k 10s 5m docker pull ${image}; then
+              ${register} ${image} ${launcher} ${closure}/store-paths ${library} || echo 'Retrobox TV: registration failed' >&2
+            else
+              echo 'Retrobox TV: image unavailable; skipping this app' >&2
+            fi
+          fi
+        '';
+        postStop = lib.mkAfter ''
+          if test -f /var/lib/wolf/cfg/config.toml && running=$(docker ps -q --filter 'name=^/wolf$') && test -z "$running"; then
+            ${register} remove || echo 'Retrobox TV: check for a stale app before rollback' >&2
+          fi
+        '';
+      };
+    })
+  ]);
+}

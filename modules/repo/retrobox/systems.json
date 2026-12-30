@@ -1,0 +1,18 @@
+{
+  "gb": {"title": "Game Boy", "core": "gambatte", "extensions": ["gb"]},
+  "gbc": {"title": "Game Boy Color", "core": "gambatte", "extensions": ["gbc"]},
+  "gba": {"title": "Game Boy Advance", "core": "mgba", "extensions": ["gba"]},
+  "nes": {"title": "Nintendo Entertainment System", "core": "fceumm", "extensions": ["nes"]},
+  "snes": {"title": "Super Nintendo", "core": "snes9x", "extensions": ["sfc", "smc"]},
+  "psx": {"title": "Sony PlayStation", "core": "pcsx_rearmed", "extensions": ["chd"]},
+  "n64": {"title": "Nintendo 64", "core": "mupen64plus_next", "extensions": ["z64", "n64", "v64"]},
+  "ps2": {"title": "Sony PlayStation 2", "native": "pcsx2-qt", "extensions": ["iso", "chd"]},
+  "gc": {"title": "Nintendo GameCube", "native": "dolphin-emu", "extensions": ["iso", "gcm", "rvz"]},
+  "wii": {"title": "Nintendo Wii", "native": "dolphin-emu", "extensions": ["iso", "rvz", "wbfs"]},
+  "xbox": {"title": "Microsoft Xbox", "native": "xemu", "extensions": ["iso"]},
+  "dreamcast": {"title": "Sega Dreamcast", "native": "retroarch", "extensions": ["chd"], "core": "flycast"},
+  "psp": {"title": "Sony PlayStation Portable", "native": "retroarch", "extensions": ["iso", "cso"], "core": "ppsspp"},
+  "megadrive": {"title": "Sega Genesis / Mega Drive", "native": "retroarch", "extensions": ["md", "gen", "bin"], "core": "genesis_plus_gx"},
+  "gamegear": {"title": "Sega Game Gear", "native": "retroarch", "extensions": ["gg"], "core": "genesis_plus_gx"},
+  "mastersystem": {"title": "Sega Master System", "native": "retroarch", "extensions": ["sms"], "core": "genesis_plus_gx"}
+}
