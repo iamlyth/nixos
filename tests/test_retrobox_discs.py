@@ -216,6 +216,44 @@ if 'SDL/' in ini.read_text():
         self.assertNotIn("ShutdownVM", cfg["Hotkeys"])
         self.assertEqual(list(self.save.iterdir()), [])
 
+    def test_firmware_runs_after_eligibility_checks_but_before_pending(self):
+        from unittest.mock import Mock
+
+        with patch.object(sys, "path", [str(BOX), *sys.path]):
+            native = importlib.import_module("native")
+        bundle = self.root / "bundle"
+        pads, firmware = Mock(), Mock()
+        with patch.dict(sys.modules, discs=self.discs, gamepads=pads, firmware=firmware), \
+                patch.dict(os.environ, RETROBOX_CLIENT="Wolf"):
+            pads.detect.return_value = []
+            with self.assertRaisesRegex(ValueError, "Moonlight"):
+                native.run(self.profile, bundle, "ps2", "8", self.rom)
+            firmware.ensure.assert_not_called()
+            pads.detect.return_value = [(0, "Wolf")]
+
+            def interrupt(home, name):
+                self.assertFalse((home / "native" / name / "8/pending").exists())
+                raise KeyboardInterrupt
+
+            for system, ext in [("ps2", "iso"), ("xbox", "iso"), ("dreamcast", "chd")]:
+                rom = self.rom.with_suffix("." + ext)
+                rom.touch()
+                pending = self.profile / "native" / system / "8/pending"
+                fetch = firmware.optional if system == "dreamcast" else firmware.ensure
+                fetch.reset_mock()
+                pending.mkdir(parents=True, exist_ok=True)
+                with self.assertRaisesRegex(ValueError, "Interrupted save"):
+                    native.run(self.profile, bundle, system, "8", rom)
+                fetch.assert_not_called()
+                pending.rmdir()
+
+                fetch.side_effect = interrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    native.run(self.profile, bundle, system, "8", rom)
+                fetch.assert_called_once_with(self.profile, system)
+                self.assertFalse(pending.exists())
+                self.assertFalse((pending.parent / "current.sav").exists())
+
     def test_wolf_requires_a_pad_and_only_seals_game_data(self):
         from unittest.mock import Mock
 

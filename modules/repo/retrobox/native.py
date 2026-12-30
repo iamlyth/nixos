@@ -191,7 +191,7 @@ def recover(root):
 
 
 @contextlib.contextmanager
-def session(root):
+def session(root, *, preflight=None):
     prefix(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / "lock").open("a") as lock:
@@ -199,6 +199,9 @@ def session(root):
         pending = root / "pending"
         if pending.exists() or pending.is_symlink() or (root / "local/xbox.raw").exists():
             raise ValueError(f"Interrupted save; inspect {pending} before playing")
+        # Keep the lock, but never create recovery state while waiting on firmware.
+        if preflight is not None:
+            preflight()
         with tempfile.TemporaryDirectory(dir=root) as temp:
             before = restore(root, Path(temp))
             os.rename(temp, pending)
@@ -245,7 +248,20 @@ def run(profile, bundle, system, game, rom):
     work = root / "local"
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
     exe = bundle / "bin" / entry["native"]
-    with session(root) as view:
+    pads = []
+    if entry["native"] in ("pcsx2-qt", "dolphin-emu"):
+        import gamepads
+        pads = gamepads.detect(bundle)
+        if not pads and os.environ.get("RETROBOX_CLIENT") == "Wolf":
+            raise ValueError("Connect a Moonlight gamepad before launching this game")
+
+    def prepare_firmware():
+        if system in ("ps2", "xbox", "dreamcast"):
+            import firmware
+            fetch = firmware.optional if system == "dreamcast" else firmware.ensure
+            fetch(profile, system)
+
+    with session(root, preflight=prepare_firmware) as view:
         if system == "xbox":
             import xbox
             status = xbox.run(exe, rom, profile, work, view)
@@ -253,10 +269,6 @@ def run(profile, bundle, system, game, rom):
             status = launch_core(bundle, entry["core"], rom, work, view)
         else:
             import discs
-            import gamepads
-            pads = gamepads.detect(bundle)
-            if not pads and os.environ.get("RETROBOX_CLIENT") == "Wolf":
-                raise ValueError("Connect a Moonlight gamepad before launching this game")
             status = discs.run(system, exe, rom, profile, work, view, pads=pads)
         if status:
             raise RuntimeError(f"{exe.name} exited with status {status}")

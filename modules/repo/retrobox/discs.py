@@ -44,7 +44,12 @@ def _pcsx2(exe, rom, profile, work, save_dir, env, pads):
     # PCSX2 2.8.2 appends PCSX2 to -datapath (Pcsx2Config.cpp). Link only
     # the image: CDVD.cpp creates writable .nvm and .mec siblings at runtime.
     user = work / "PCSX2"
-    _link(user / "bios/ps2.bin", images[0])
+    bios = _local(user / "bios") / "ps2.bin"
+    # A previously linked image may have been removed in favor of an override.
+    # Only refresh a dangling link into this profile's own BIOS folder.
+    if bios.is_symlink() and not bios.exists() and bios.readlink().parent == firmware:
+        bios.unlink()
+    _link(bios, images[0])
     _link(user / "memcards", save_dir)
     args = [exe, "-datapath", work]
     ini = _local(user / "inis/PCSX2.ini")

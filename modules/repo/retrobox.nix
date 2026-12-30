@@ -8,12 +8,19 @@ let
   nativeLauncher = pkgs.writeShellScript "retrobox-native" ''
     exec ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/native.py "$@"
   '';
+  # Retain the RetroArch command and core path ES-DE uses to identify saves.
+  retroarch = pkgs.writeShellScript "retrobox-retroarch" ''
+    if [[ "$1" == -L && "$2" == */pcsx_rearmed_libretro.so ]]; then
+      ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/firmware.py psx || exit "$?"
+    fi
+    exec ${pkgs.retroarch}/bin/retroarch "$@"
+  '';
   library = "/var/lib/retrobox/roms";
   frontend = pkgs.callPackage ./retrobox/es-de.nix { };
   bundle = pkgs.runCommand "retrobox-emulators" { } ''
     mkdir -p "$out/bin" "$out/cores"
     ln -s ${frontend}/bin/es-de "$out/bin/es-de"
-    ln -s ${pkgs.retroarch}/bin/retroarch "$out/bin/retroarch"
+    ln -s ${retroarch} "$out/bin/retroarch"
     ln -s ${pkgs.retroarch-joypad-autoconfig}/share/libretro/autoconfig "$out/autoconfig"
     ln -s ${pkgs.libretro-core-info}/share/retroarch/cores "$out/info"
     ${lib.concatMapStringsSep "\n" (core:
