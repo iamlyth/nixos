@@ -1,4 +1,7 @@
  { config, lib, pkgs, inputs, system, stablenix, modulesPath, ... }:
+let
+  gamingUser = config.users.users.lalobied;
+in
 {
   nixpkgs.overlays = [
     # CachyOS kernel packages for boot.kernelPackages. Structural rather
@@ -23,6 +26,7 @@
     ../modules/ssh.nix
     ../modules/ai.nix
     ../modules/repo/wolf.nix
+    ../modules/repo/retrobox.nix
     (modulesPath + "/installer/scan/not-detected.nix")
   ];
 
@@ -236,14 +240,22 @@
   };
 
   # gaming
-  wolfmodule = let home = config.users.users.lalobied.home; in {
+  programs.retrobox = {
     enable = true;
-    desktopSteam = "${home}/.local/share/Steam/steamapps";
-    desktopRetrodeck = "${home}/retrodeck";
+    wolf = {
+      enable = true;
+      libraryUser = gamingUser.name;
+    };
+  };
+  wolfmodule = {
+    enable = true;
+    desktopSteam = "${gamingUser.home}/.local/share/Steam/steamapps";
+    desktopRetrodeck = "${gamingUser.home}/retrodeck";
     shareRetrodeckProfile = true; # Quit RetroDECK on one side before playing on the other.
-    # Temporary while diagnosing pairing: the TV's whole network segment and
-    # the Hermes LXC (10.23.10.18) may connect. Restore to [ "10.23.30.10" ].
     clients = [
+      "10.23.40.12" # Laptop Moonlight client
+      # Temporary pairing diagnostics: narrow these two entries to the Apple TV
+      # (10.23.30.10) afterwards, keeping the laptop above.
       "10.23.30.0/24"
       "10.23.10.18"
     ];
