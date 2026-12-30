@@ -1,8 +1,8 @@
 {
-  "gb": {"title": "Game Boy", "core": "gambatte", "extensions": ["gb"]},
-  "gbc": {"title": "Game Boy Color", "core": "gambatte", "extensions": ["gbc"]},
-  "gba": {"title": "Game Boy Advance", "core": "mgba", "extensions": ["gba"]},
-  "nes": {"title": "Nintendo Entertainment System", "core": "fceumm", "extensions": ["nes"]},
+  "gb": {"title": "Game Boy", "core": "gambatte", "extensions": ["gb", "zip"]},
+  "gbc": {"title": "Game Boy Color", "core": "gambatte", "extensions": ["gbc", "zip"]},
+  "gba": {"title": "Game Boy Advance", "core": "mgba", "extensions": ["gba", "zip"]},
+  "nes": {"title": "Nintendo Entertainment System", "core": "fceumm", "extensions": ["nes", "zip"]},
   "snes": {"title": "Super Nintendo", "core": "snes9x", "extensions": ["sfc", "smc"]},
   "psx": {"title": "Sony PlayStation", "core": "pcsx_rearmed", "extensions": ["chd"]},
   "n64": {"title": "Nintendo 64", "core": "mupen64plus_next", "extensions": ["z64", "n64", "v64"]},

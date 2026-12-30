@@ -63,6 +63,24 @@ class Profiles(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rb.prepare(*args[:4], ["not-a-system"], False)
 
+    def test_single_cartridge_zip_listing(self):
+        rb = load("runtime")
+        zipped = {"gb", "gbc", "gba", "nes"}
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            for tv in (False, True):
+                rb.prepare(home, home / "ROMs", "", "/app", list(rb.CATALOG), tv)
+                systems = fragment(home / "ES-DE/custom_systems/es_systems.xml")
+                for system in systems.findall("systemList/system"):
+                    name = system.findtext("name")
+                    with self.subTest(name=name, tv=tv):
+                        extensions = set(system.findtext("extension").split())
+                        self.assertEqual(".zip" in extensions, name in zipped)
+                        self.assertEqual(".ZIP" in extensions, name in zipped)
+                        if name in zipped:
+                            self.assertIn("." + name, extensions)
+                            self.assertTrue(system.findtext("command").endswith(" %ROM%"))
+
     def test_runner_profile_environment_and_session_lock(self):
         import fcntl
         rb = load("runtime")
