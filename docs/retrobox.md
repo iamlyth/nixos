@@ -63,7 +63,7 @@ For SNES, include `"snes"` in `systems` and allow `libretro-snes9x` in the host'
 
 ## Arcade: high scores and game controls
 
-The defaults follow [RomM 5.5.1's EmulatorJS list](https://github.com/rommapp/romm/blob/5.5.1/backend/utils/emulatorjs_cores.py#L5-L22). The first core in each row is the default. Change it for an individual game with **Edit This Game’s Metadata → Alternative Emulator** in ES-DE. Pick the same core in each client; the ES-DE choice itself is local. If you use an explicit `systems` list, add the platform keys you need. The MAME and FinalBurn packages require the host's unfree policy to allow them.
+The MAME and FinalBurn defaults follow [RomM 5.5.1's EmulatorJS list](https://github.com/rommapp/romm/blob/5.5.1/backend/utils/emulatorjs_cores.py#L5-L22). The first core in each row is the default. Change it for an individual game with **Edit This Game’s Metadata → Alternative Emulator** in ES-DE. Pick the same core in each client; the ES-DE choice itself is local. If you use an explicit `systems` list, add the platform keys you need. The MAME and FinalBurn packages require the host's unfree policy to allow them.
 
 | RomM platform / system key | RetroArch core choices |
 | --- | --- |
@@ -71,14 +71,25 @@ The defaults follow [RomM 5.5.1's EmulatorJS list](https://github.com/rommapp/ro
 | `mame` | `mame2003_plus`, `mame2003` |
 | `fba` | `fbneo`, `fbalpha2012_cps1`, `fbalpha2012_cps2` |
 | `fbneo`, `neogeoaes`, `neogeomvs` | `fbneo` |
+| `naomi`, `naomigd`, `naomi2`, `atomiswave` | `flycast` |
 
-Keep the **original short set name** and its intact `.zip`, one ZIP per RomM entry. Arcade ZIPs hold multiple board chips. Remote installs allow up to 1,024 entries and 512 MiB compressed or expanded, with CRC checks. Use a compatible, preferably full non-merged set. Parents, BIOS archives, samples and CHDs are not automatically resolved. The cores are packaged, not the game data. A core being listed doesn't mean a particular revision boots or supports states.
+Keep the **original short set name** and its intact `.zip`, one ZIP per RomM entry. Arcade ZIPs hold multiple board chips. Remote installs allow up to 1,024 entries and 512 MiB compressed or expanded, with CRC checks. Use a compatible, preferably full non-merged set. Parents and samples are not resolved automatically. Only Flycast supports the board BIOS and paired GD-ROM workflow below. The cores are packaged, not the game data. A core being listed doesn't mean a particular revision boots or supports states.
 
 - **Play:** Retrobox requests a local checkpoint every 60 seconds via RetroArch's private stdin (reserve slot 0). It also enables automatic state saving on exit and loading on launch **only for arcade**. Don't change slots while relying on checkpoints. Exit normally and let ES-DE finish syncing before changing clients.
 - **Keep scores:** A clean exit stores the resume state and data written to the core's save directory in the `retrobox-v1` RomM save. Each core gets its own folder per RomM game. Switch back to the original core to continue. The driver name and ZIP digest must match. The previous local bundle is retained. These are rolling saves, **not a permanent leaderboard**. Back up important `current.sav` files before changing ROMs or upgrading cores. No import of existing RetroDECK progress.
 - **After a crash:** See [Interrupted sessions](#interrupted-sessions) below. Checkpoints are not uploaded in the middle of a game. If RetroArch crashes but the launcher completes its checks, explicit recovery can promote a complete, newer slot-0 checkpoint. If a load isn't confirmed, RetroArch reports a state error, or the launcher itself is killed before it can finish checking, Retrobox keeps `current.sav` and blocks automatic promotion of the unverified session, even with `--recover-save`. Back up the whole game folder before inspecting `pending` or reverting to the last clean save.
 - **Controls:** Click **L3 + R3** → **Quick Menu → Controls → Port 1 Controls**, adjust the mapping, then **Manage Remap Files → Save Game Remap File**. Use a game remap, not a core remap. Desktop and Wolf exchange the logical remap on exit through `/var/lib/retrobox/controls`, keyed by platform, RomM ID and core. The dedicated bind is writable; ROMs remain read-only for Wolf. The TV session UID must match the desktop library owner ([Wolf default](https://github.com/games-on-whales/wolf/blob/v2026.12/src/moonlight-server/state/serialised_config.hpp#L17-L23) is 1000). Laptop and standalone profiles keep local remaps. Bind physical controllers separately. No remaps or pairing information are part of the save.
 - **Browser:** RomM can store [state files](https://github.com/rommapp/romm/blob/5.5.1/backend/endpoints/states.py#L116-L149), but [the web player passes their bytes straight to EmulatorJS](https://github.com/rommapp/romm/blob/5.5.1/frontend/src/views/Player/emulatorJSRuntime.ts#L279-L281). [RetroArch frames its core state](https://github.com/libretro/RetroArch/blob/v1.22.2/tasks/task_save.c#L397-L448) and Retrobox packages that with other files. Neither unwrapping it nor using the same core name guarantees a compatible native/WebAssembly build. The browser's saves and states are left alone. Use another Retrobox client or stream Wolf for continuity.
+
+### Flycast: Dreamcast and arcade
+
+Retrobox uses the [RetroArch Flycast core](https://docs.libretro.com/library/flycast/), not a standalone app. All of these platforms are enabled by default. Keep the original filenames; the arcade driver uses the **case-sensitive** ZIP stem.
+
+- **Dreamcast** (`dc` in RomM, `dreamcast` in Retrobox): one `.chd` or `.cdi` per entry. Use in-game saves. GDI track sets and disc switching aren't supported.
+- **NAOMI, NAOMI 2 and Atomiswave cartridges:** one intact shortname `.zip` per game. The arcade resume, high-score and per-game remap rules above apply. Flycast's `reicast` save folder travels with the state. A NAOMI 2 state alone can be 108 MiB: allow time for upload and check any proxy upload limits.
+- **NAOMI GD-ROM** (`naomi`, `naomigd`, `naomi2`): group a shortname ZIP and one matching CHD **in a single RomM game folder**, with the CHD beside the ZIP or nested under it. Example: `Ikaruga/ikaruga.zip` and `Ikaruga/ikaruga/gdl-0010.chd`. Use **Install on Device → desktop** for these sets, not the ES-DE downloader. Two independent RomM records won't be combined. The [board definition](https://github.com/flyinghead/flycast/blob/b515623c6a88a10b76417891119cbe5c02faee23/core/hw/naomi/naomi_roms.cpp) determines the required disc ID. A CHD on its own is not an arcade launch target.
+
+The installer publishes the pair together as `ikaruga.zip/ikaruga.zip` and `ikaruga.zip/ikaruga/gdl-0010.chd` under the platform directory. ES-DE lists the outer folder as one game and links it by its `.retrobox-<RomM-ID>` marker. The resume check covers the ZIP and the CHD. Don't rename or split the folder.
 
 ## PCSX2 and Dolphin: desktop and Wolf
 
@@ -95,23 +106,24 @@ Positions refer to **what SDL receives**, not printed labels. Moonlight can swap
 
 ## Native save cloud
 
-Enable the same systems on each NixOS client. `systems` **replaces** the default. For the defaults plus Dreamcast, Xbox and PSP:
+Enable the same systems on each NixOS client. `systems` **replaces** the default. For the defaults plus Xbox and PSP:
 
 ```nix
 programs.retrobox.systems = [
   "gb" "gbc" "gba" "nes" "psx" "n64"
   "dreamcast" "ps2" "gc" "xbox" "wii" "psp"
   "arcade" "mame" "fba" "fbneo" "neogeoaes" "neogeomvs"
+  "naomi" "naomigd" "naomi2" "atomiswave"
   # Optional, with the corresponding unfree permissions:
   # "snes" "megadrive" "gamegear" "mastersystem"
 ];
 ```
 
-Use one linked, single-file RomM entry per game. **Pair each device separately to the same RomM account** and keep the same server, ROM ID, filename, region and revision. Only the desktop manages the shared ROM files for Wolf. Local games with no RomM ID are refused by the native launcher. The title displayed by ES-DE is independent of the file. No automatic import of an existing card, RetroDECK save, or emulator profile.
+Use one linked, single-file RomM entry per game for the systems in the table. **Pair each device separately to the same RomM account** and keep the same server, ROM ID, filename, region and revision. Only the desktop manages the shared ROM files for Wolf. Local games with no RomM ID are refused by the native launcher. The title displayed by ES-DE is independent of the file. No automatic import of an existing card, RetroDECK save, or emulator profile.
 
 | System key | Emulator | Accepted images | Portable content per RomM game |
 | --- | --- | --- | --- |
-| `dreamcast` | Flycast | CHD | [Per-game VMUs](https://github.com/flyinghead/flycast/blob/b515623c6a88a10b76417891119cbe5c02faee23/shell/libretro/oslib.cpp#L40-L68), not the system flash |
+| `dreamcast` | Flycast | CHD, CDI | [Per-game VMUs](https://github.com/flyinghead/flycast/blob/b515623c6a88a10b76417891119cbe5c02faee23/shell/libretro/oslib.cpp#L40-L68), not the system flash |
 | `ps2` | PCSX2 | ISO, CHD | Private memory-card directory, one active card |
 | `gc` | Dolphin | ISO, GCM, RVZ, CISO | Slot A GCI folder, no shared card |
 | `xbox` | xemu (experimental) | Xbox disc ISO | Bounded changes to the private HDD's E: partition; see below |
@@ -131,13 +143,14 @@ The last three need `libretro-genesis-plus-gx` allowed by the host. A game must 
 
 ### Firmware and private data
 
-Upload your own uncompressed BIOS files once in RomM under the appropriate platform. Retrobox uses the **current profile’s ES-DE pairing** (`platforms.read`, `firmware.read`) on the first game launch that needs them. It checks the size and RomM checksum before publishing each file locally. Existing files win. There is no firmware upload, automatic replacement, background mirroring, or cross-client file sharing. No BIOS is distributed here.
+Upload your own BIOS files (raw unless noted below) once in RomM under the appropriate platform. Retrobox uses the **current profile’s ES-DE pairing** (`platforms.read`, `firmware.read`) on the first game launch that needs them. It checks the size and RomM checksum before publishing each file locally. Existing files win. There is no firmware upload, automatic replacement, background mirroring, or cross-client file sharing. No BIOS is distributed here.
 
 Paths below are relative to the **Retrobox profile**, not the ROM library. Desktop, trial, and Wolf each fetch their own private copy. Keep BIOS files and their directories inside the profile: symlinks are rejected, even for systems with an optional BIOS. Never put firmware, account tokens or disks in the Nix store.
 
 - **PS2:** upload a raw 4–8 MiB `.bin` under PlayStation 2. Retrobox prefers RomM-verified dumps, then common US retail revisions, then filename and ID. It skips unrelated images without the PS2 ROM directory markers and caches one image as `system/ps2/romm.bin`; PCSX2 keeps writable sidecars separate. A single local `.bin` (any case) overrides retrieval; multiple local images are an error. To choose a different BIOS, quit Retrobox and move the cached file **outside** that folder before installing one override or relaunching to download again.
 - **PSX:** PCSX ReARMed looks in `system/`. The first available 512 KiB BIOS in this order is fetched: `scph5501.bin`, `scph5500.bin`, `scph5502.bin`, `psxonpsp660.bin`, `scph101.bin`, `scph7001.bin`, `scph1001.bin` (case-insensitive on RomM).
 - **Dreamcast:** `dc_boot.bin` or `boot.bin` → `system/dc/dc_boot.bin`. No writable flash is fetched. PSX and Dreamcast can fall back to built-in emulation when firmware is unavailable. GameCube and Wii discs do not need a BIOS.
+- **Flycast arcade:** upload intact [BIOS archives](https://docs.libretro.com/library/flycast/#bios) as **firmware**, not games. Use `naomi.zip` for NAOMI and NAOMI GD-ROM, `naomi2.zip` for NAOMI 2, `awbios.zip` for Atomiswave. Each profile checks `system/dc/` first, then the matching RomM platform, shared NAOMI and Dreamcast, in that order. No arcade HLE fallback. For [boards with their own BIOS](https://github.com/flyinghead/flycast/blob/b515623c6a88a10b76417891119cbe5c02faee23/core/hw/naomi/naomi_roms.cpp), upload `hod2bios.zip` (`hotd2`, `hotd2e`, `hotd2o`, `hotd2p`) or `airlbios.zip` (`alpilot`, `alpilotj`) to RomM. Retrobox fetches the selected archive **instead of** `naomi.zip` and verifies ZIP members before caching.
 - **Xbox:** only `Complex.bin` (or `Complex_4627.bin`) and `mcpx_1.0.bin` are fetched. Disks and console identity are **not** firmware downloads.
 
 A failed download never replaces a local file. Native games check firmware before opening their save session, so cancelling a download does not leave a `pending/` save. If a required file cannot be retrieved, check `ES-DE/logs/es_log.txt` for `Retrobox:`. A 401/403 means check the account permissions and pairing. Pair directly with the RomM API origin; firmware downloads do not follow sign-in redirects. A cache hit skips firmware requests, not the usual game and save checks.
@@ -179,12 +192,14 @@ read-only ROM mount and its own saves; there is no inbound service port.
 
 The [RomM install queue](https://docs.romm.app/latest/developers/device-sync-protocol#installs-on-devices)
 only supplies requests. Retrobox checks the selected systems and regular collection,
-accepts one flat supported file per game (up to 32 GiB), and never replaces a local game.
+accepts one flat supported file or a [NAOMI ZIP + CHD pair](#flycast-dreamcast-and-arcade)
+(up to 32 GiB total), and never replaces a local game.
 Use a lower- or uppercase extension (`.iso` or `.ISO`, not `.Iso`). Ambiguous filenames
 are rejected to keep saves attached to the right game. Cartridge ZIPs stay intact;
 use one playable ROM, at most 64 entries and at most 64 MiB compressed or expanded.
-Downloads stream into an unnamed temporary file on the library filesystem
-(Linux `O_TMPFILE` support required), never the profile or the Nix store.
+Each file streams into an unnamed temporary file on the library filesystem
+(Linux `O_TMPFILE` support required). Only after both GD-ROM files verify does the
+worker link them in a private directory and publish it with `RENAME_NOREPLACE`.
 A cancelled request is checked before publication; cancelling after publication is not
 an uninstall. An interrupted transfer can start over on the next claim. Failed jobs can
 be queued again. Use `journalctl -u retrobox-installer -b -n 30` to check pairing and

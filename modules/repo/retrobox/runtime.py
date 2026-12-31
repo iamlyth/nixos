@@ -40,7 +40,8 @@ def prepare(home, roms, server, bundle, systems, tv):
                 cmd = f"{bundle}/bin/retrobox-native {name} %RETROBOXID% %ROM% {core}"
                 ET.SubElement(system, "command", label=core).text = cmd
             ET.SubElement(system, "platform").text = "arcade"
-            ET.SubElement(system, "theme").text = "neogeo" if name.startswith("neogeo") else "arcade"
+            theme = "neogeo" if name.startswith("neogeo") else "arcade"
+            ET.SubElement(system, "theme").text = name if "flycast" in entry["arcade"] else theme
             continue
         if "native" in entry:
             label = entry.get("core", entry["native"])

@@ -1,6 +1,7 @@
 """First-launch firmware contract, using a loopback RomM double and synthetic bytes."""
 import hashlib
 import importlib
+import io
 import json
 import os
 import subprocess
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -22,6 +24,13 @@ def image(name, data=BIOS, **changes):
     return {"platform_id": 7, "id": 82, "file_name": name, "file_size_bytes": len(data),
             "is_verified": True, "missing_from_fs": False,
             "sha1_hash": hashlib.sha1(data).hexdigest(), "md5_hash": hashlib.md5(data).hexdigest(), **changes}
+
+
+def bios_zip(content):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('dummy.ic27', content)
+    return buffer.getvalue()
 
 
 class Firmware(unittest.TestCase):
@@ -53,6 +62,7 @@ else:
         exe.chmod(0o700)
         self.platform: dict = {"slug": "ps2", "fs_slug": "PlayStation2", "id": 7,
                          "firmware": [image("Region #1 (US).BIN")]}
+        self.platforms = [{"slug": "wii", "id": 3}, self.platform]
         self.data = {82: BIOS}
         self.status = 200
         self.calls = []
@@ -68,7 +78,7 @@ else:
                 if self.headers.get('Authorization') != 'Bearer test-pairing':
                     status = 401
                 if self.path == '/api/platforms':
-                    payload = json.dumps([{"slug": "wii", "id": 3}, fixture.platform]).encode()
+                    payload = json.dumps(fixture.platforms).encode()
                 elif self.path.startswith('/api/firmware/') and '/content/' in self.path:
                     payload = fixture.data[int(self.path.split('/')[3])]
                 else:
@@ -140,6 +150,173 @@ else:
                     subprocess.run(cmd, check=True)
             self.assertEqual((self.home / 'system' / target).read_bytes(), self.data[82])
         self.assertEqual(len(self.calls), 6)
+
+    def test_flycast_caches_only_the_requested_board_zip_intact(self):
+        fw = importlib.import_module('firmware')
+        folder = self.home / 'system/dc'
+        boards = {'naomi': 'naomi.zip', 'naomi2': 'naomi2.zip', 'atomiswave': 'awbios.zip'}
+        self.data = {i: bios_zip(board.encode()) for i, board in enumerate(boards, 1)}
+        files = [image(name.upper(), self.data[i], id=i) for i, name in enumerate(boards.values(), 1)]
+        for i, (board, name) in enumerate(boards.items(), 1):
+            with self.subTest(board=board):
+                self.calls.clear()
+                self.platform.update(slug=board, firmware=files)
+                fw.ensure(self.home, board)
+                target = folder / name
+                self.assertEqual(target.read_bytes(), self.data[i])
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                target.write_bytes(b'manual')
+                fw.ensure(self.home, board)
+                self.assertEqual(target.read_bytes(), b'manual')
+                self.assertEqual(self.calls, ['/api/platforms', f'/api/firmware/{i}/content/{name.upper()}'])
+        self.assertEqual({p.name for p in folder.iterdir()}, set(boards.values()))
+
+    def test_flycast_skips_unrelated_or_unbounded_candidates_before_download(self):
+        fw = importlib.import_module('firmware')
+        data = bios_zip(b'test')
+        files = [image('naomi.zip', data, file_size_bytes=n) for n in (-1, 0, 1 + (32 << 20))]
+        files.extend(image(name, data) for name in ('../naomi.zip', 'naomi2.zip', 'naomi.7z', 'game.zip'))
+        self.platform.update(slug='naomi', firmware=files)
+        with self.assertRaisesRegex(ValueError, r'naomi\.zip'):
+            fw.ensure(self.home, 'naomi')
+        self.assertEqual(self.calls, ['/api/platforms'])
+        self.assertFalse((self.home / 'system/dc').exists())
+
+    def test_flycast_fetches_only_the_named_board_bios_and_reuses_it_for_clones(self):
+        import arcade
+
+        names = ('naomi.zip', 'hod2bios.zip', 'airlbios.zip')
+        self.data = {i: bios_zip(name.encode()) for i, name in enumerate(names, 1)}
+        self.platform.update(slug='naomi', firmware=[
+            image(name, self.data[i], id=i) for i, name in enumerate(names, 1)])
+        with patch.object(arcade, 'launch', return_value=0):
+            for i, board in enumerate(('hotd2', 'hotd2e', 'hotd2o', 'hotd2p', 'alpilot', 'alpilotj'), 1):
+                rom = self.lib / f'{board}.zip'
+                rom.touch()
+                self.native.run(self.home, self.bundle, 'naomi', str(i), rom, 'flycast')
+        self.assertEqual(self.calls, ['/api/platforms', '/api/firmware/2/content/hod2bios.zip',
+                                      '/api/platforms', '/api/firmware/3/content/airlbios.zip'])
+        folder = self.home / 'system/dc'
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()},
+                         {'hod2bios.zip': self.data[2], 'airlbios.zip': self.data[3]})
+
+    def test_naomigd_uses_naomi_bios(self):
+        import firmware as fw
+        data = bios_zip(b'board')
+        self.data = {1: data}
+        self.platform.update(slug='naomi', firmware=[image('naomi.zip', data, id=1)])
+        fw.ensure(self.home, 'naomigd')
+        self.assertEqual((self.home / 'system/dc/naomi.zip').read_bytes(), data)
+
+    def test_flycast_prefers_board_then_shared_naomi_then_dreamcast(self):
+        fw = importlib.import_module('firmware')
+        data = bios_zip(b'test')
+        self.data = dict.fromkeys(range(1, 5), data)
+        files = {i: [image('naomi2.zip', data, platform_id=i, id=i, is_verified=i != 4)] for i in self.data}
+        self.platforms = [
+            {'slug': 'wii', 'id': 1, 'firmware': files[1]},
+            {'slug': 'dc', 'id': 2, 'firmware': files[2]},
+            {'slug': 'naomi', 'id': 3, 'firmware': files[3]},
+            {'slug': 'arcade', 'fs_slug': 'NAOMI2', 'id': 4, 'firmware': files[4]},
+        ]
+        for expected in (4, 3, 2):
+            with self.subTest(expected=expected):
+                self.calls.clear()
+                fw.ensure(self.home, 'naomi2')
+                self.assertEqual(self.calls, ['/api/platforms', f'/api/firmware/{expected}/content/naomi2.zip'])
+                (self.home / 'system/dc/naomi2.zip').unlink()
+                files[expected].clear()
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, r'naomi2\.zip'):
+            fw.ensure(self.home, 'naomi2')
+        self.assertEqual(self.calls, ['/api/platforms'])
+
+    def test_flycast_skips_malformed_or_unverifiable_firmware_before_fallback(self):
+        fw = importlib.import_module('firmware')
+        data = bios_zip(b'test')
+        self.data = {1: data, 2: data}
+        row = image('awbios.zip', data, platform_id=1, id=1)
+        self.platforms = [
+            None, {'slug': 'atomiswave'}, {'slug': 'dc', 'id': 4, 'firmware': None},
+            {'slug': 'atomiswave', 'id': True, 'firmware': [row]},
+            {'slug': 'atomiswave', 'id': 1, 'missing_from_fs': True, 'firmware': [row]},
+            {'slug': 'atomiswave', 'id': 1, 'firmware': [
+                None, {}, dict(row, file_name=None), dict(row, missing_from_fs=True),
+                dict(row, platform_id=2), dict(row, platform_id=True), dict(row, id=True),
+                dict(row, file_size_bytes=True), dict(row, sha1_hash='', md5_hash=''),
+                dict(row, sha1_hash='bad'), dict(row, md5_hash=42),
+            ]},
+            {'slug': 'dc', 'id': 3, 'firmware': [dict(row, platform_id=3, is_verified=False)]},
+            {'slug': None, 'fs_slug': 'dreamcast', 'id': 2,
+             'firmware': [dict(row, platform_id=2, id=2, md5_hash='')]},
+        ]
+        fw.ensure(self.home, 'atomiswave')
+        self.assertEqual(self.calls, ['/api/platforms', '/api/firmware/2/content/awbios.zip'])
+        self.assertEqual((self.home / 'system/dc/awbios.zip').read_bytes(), data)
+
+    def test_flycast_tries_verified_then_id_order_until_an_intact_zip(self):
+        fw = importlib.import_module('firmware')
+        data = bios_zip(b'good')
+        self.data = {1: data, 2: data, 3: data, 4: data[:-1], 5: data + b'x', 6: b'not a ZIP', 7: data}
+        row = image('naomi.zip', data)
+        self.platform.update(slug='naomi', firmware=[
+            dict(row, id=1, is_verified=False), dict(row, id=7),
+            image('naomi.zip', self.data[6], id=6), dict(row, id=5), dict(row, id=4),
+            dict(row, id=3, md5_hash='0' * 32), dict(row, id=2, sha1_hash='0' * 40),
+        ])
+        fw.ensure(self.home, 'naomi')
+        self.assertEqual(self.calls, ['/api/platforms'] + [
+            f'/api/firmware/{i}/content/naomi.zip' for i in range(2, 8)])
+        target, = (self.home / 'system/dc').iterdir()
+        self.assertEqual(target.read_bytes(), data)
+
+    def test_flycast_skips_broken_members_even_with_matching_hashes(self):
+        import firmware as fw
+        good = bios_zip(b'good')
+        self.data = {1: good.replace(b'good', b'oops'), 2: good.replace(b'PK\x01\x02', b'junk'), 3: good}
+        self.platform.update(slug='naomi', firmware=[
+            image('naomi.zip', data, id=i) for i, data in self.data.items()])
+        fw.ensure(self.home, 'naomi')
+        self.assertEqual(self.calls, ['/api/platforms'] + [
+            f'/api/firmware/{i}/content/naomi.zip' for i in self.data])
+        target, = (self.home / 'system/dc').iterdir()
+        self.assertEqual(target.read_bytes(), good)
+
+    def test_flycast_rejects_empty_zip_even_with_matching_hashes(self):
+        fw = importlib.import_module('firmware')
+        empty = io.BytesIO()
+        with zipfile.ZipFile(empty, 'w'):
+            pass
+        for data in (empty.getvalue(), b'PK\x03\x04' + empty.getvalue(), bios_zip(b'')):
+            with self.subTest(size=len(data)):
+                self.data = {82: data}
+                self.platform.update(slug='dc', firmware=[image('awbios.zip', data)])
+                with self.assertRaisesRegex(ValueError, r'awbios\.zip'):
+                    fw.ensure(self.home, 'atomiswave')
+                self.assertFalse((self.home / 'system/dc').exists())
+
+    def test_flycast_bounds_zip_before_reading_members(self):
+        import firmware as fw
+
+        def archive(count, comment=b''):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, 'w') as z:
+                for i in range(count):
+                    chip = zipfile.ZipInfo(f'chip{i}')
+                    chip.comment = comment
+                    z.writestr(chip, b'chip')
+            return buffer.getvalue()
+
+        large = bios_zip(b'chip')
+        size = large.index(b'PK\x01\x02') + 24
+        self.data = {1: archive(1025), 2: archive(17, bytes(65535)),
+                     3: large[:size] + (1 << 30).to_bytes(4, 'little') + large[size + 4:]}
+        self.platform.update(slug='naomi', firmware=[
+            image('naomi.zip', data, id=i) for i, data in self.data.items()])
+        with (patch.object(zipfile.ZipFile, 'open', side_effect=AssertionError('unbounded ZIP')),
+              self.assertRaisesRegex(ValueError, r'naomi\.zip')):
+            fw.ensure(self.home, 'naomi')
+        self.assertFalse((self.home / 'system/dc').exists())
 
     def test_xbox_does_not_fetch_a_disk_or_identity(self):
         fw = importlib.import_module('firmware')
@@ -240,6 +417,8 @@ else:
                              ('psx', 'Scph5502.BIN'), ('psx', 'SCPH7502.bin'),
                              ('psx', 'psxonpsp660.bin'), ('psx', 'PS1_ROM.BIN'),
                              ('dreamcast', 'dc/dc_boot.bin'),
+                             ('naomi', 'dc/naomi.zip'), ('naomi2', 'dc/naomi2.zip'),
+                             ('atomiswave', 'dc/awbios.zip'),
                              ('xbox', 'xbox/Complex.bin'), ('xbox', 'xbox/mcpx_1.0.bin')]:
             path = root / name
             path.parent.mkdir(exist_ok=True)

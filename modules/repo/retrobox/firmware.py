@@ -7,6 +7,7 @@ import re
 import secrets
 import stat
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
@@ -69,26 +70,65 @@ class RomM:
     def catalog(self, system):
         # RomM 5.5 includes FirmwareSchema entries directly on /api/platforms.
         platforms = json.loads(self.get("/api/platforms", 8 << 20))
+        if system in _FLYCAST_BIOS:
+            return _flycast_catalog(system, platforms)
         slugs = {"psx": ("psx", "ps"), "dreamcast": ("dc", "dreamcast")}.get(system, (system,))
         matches = [p for p in platforms if p.get("slug") in slugs or p.get("fs_slug") in slugs]
         if len(matches) != 1:
             raise ValueError(f"Expected one {system} platform in RomM")
-        platform, = matches
-        return [f for f in platform["firmware"] if f["platform_id"] == platform["id"]
-                and f["missing_from_fs"] is False and type(f["id"]) is int and f["id"] > 0
-                and type(f["file_size_bytes"]) is int and f["file_name"].isprintable()
-                and not re.search(r"[/\\]", f["file_name"])]
+        return _entries(matches[0])
 
     def download(self, entry):
         name = quote(entry["file_name"], safe="")
         size = entry["file_size_bytes"]
         data = self.get(f'/api/firmware/{entry["id"]}/content/{name}', size)
-        hashes = {h: entry.get(h + "_hash") for h in ("sha1", "md5") if entry.get(h + "_hash")}
+        hashes = _hashes(entry)
         if len(data) != size or not hashes or any(
-                not isinstance(digest, str) or hashlib.new(h, data).hexdigest() != digest.lower()
-                for h, digest in hashes.items()):
+                hashlib.new(h, data).hexdigest() != digest for h, digest in hashes.items()):
             raise InvalidContent("RomM firmware size or checksum mismatch; rescan the server copy")
         return data
+
+
+def _flycast_catalog(system, platforms):
+    # Some libraries group the board ZIPs under NAOMI or Dreamcast. Use the
+    # most specific platform first, regardless of /api/platforms ordering.
+    groups = (({system}, []), ({"naomi"}, []), ({"dc", "dreamcast"}, []))
+    for platform in platforms:
+        if not isinstance(platform, dict) or platform.get("missing_from_fs", False) is not False:
+            continue
+        names = {s.lower() for s in (platform.get("slug"), platform.get("fs_slug")) if isinstance(s, str)}
+        for slugs, files in groups:
+            if names & slugs:
+                files.extend(_entries(platform))
+                break
+
+    def priority(entry):
+        return (entry.get("is_verified") is not True, entry["id"])
+
+    return [f for _, files in groups for f in sorted(files, key=priority)]
+
+
+def _hashes(entry):
+    hashes = {}
+    for algorithm, length in (("sha1", 40), ("md5", 32)):
+        digest = entry.get(algorithm + "_hash")
+        if digest in (None, ""):
+            continue
+        if not isinstance(digest, str) or len(digest) != length or not re.fullmatch("[0-9a-fA-F]+", digest):
+            return {}
+        hashes[algorithm] = digest.lower()
+    return hashes
+
+
+def _entries(platform):
+    rows = platform.get("firmware")
+    if type(platform.get("id")) is not int or platform["id"] <= 0 or not isinstance(rows, list):
+        return []
+    return [f for f in rows if isinstance(f, dict) and type(f.get("platform_id")) is int
+            and f["platform_id"] == platform["id"] and f.get("missing_from_fs") is False
+            and type(f.get("id")) is int and f["id"] > 0 and type(f.get("file_size_bytes")) is int
+            and isinstance(f.get("file_name"), str) and f["file_name"].isprintable()
+            and not re.search(r"[/\\]", f["file_name"])]
 
 
 @contextmanager
@@ -119,6 +159,13 @@ def _checked_size(directory, name):
 
 
 # Never treat writable flash, Xbox disks or EEPROMs as downloadable BIOS files.
+_FLYCAST_BIOS = {"naomi": "naomi.zip", "naomigd": "naomi.zip",
+                 "naomi2": "naomi2.zip", "atomiswave": "awbios.zip"}
+# Flycast's naomi_roms.cpp selects these BIOS sets by exact, case-sensitive driver name.
+NAOMI_BIOS = {
+    **dict.fromkeys(("hotd2", "hotd2e", "hotd2o", "hotd2p"), "hod2bios.zip"),
+    **dict.fromkeys(("alpilot", "alpilotj"), "airlbios.zip"),
+}
 _REQUIRED = {
     "dreamcast": [("dc_boot.bin", ("dc_boot.bin", "boot.bin"), (2 << 20,))],
     "xbox": [("Complex.bin", ("complex.bin", "complex_4627.bin"), (262144, 524288, 1048576)),
@@ -126,7 +173,7 @@ _REQUIRED = {
 }
 
 
-def _local(profile, system, folder):
+def _local(profile, system, folder, required):
     # Check every candidate, including core aliases, even on a cache hit.
     try:
         with _directory(profile, folder) as directory:
@@ -136,7 +183,7 @@ def _local(profile, system, folder):
                     aliases = ("ps1_rom.bin", "psx.bin", "psxbios.bin", "psx_bios.bin", "openbios.bin")
                     names = [n for n in names if n.lower().startswith(("scph", "psxonpsp")) or n.lower() in aliases]
             else:
-                names = [item[0] for item in _REQUIRED[system]]
+                names = [item[0] for item in required]
             return {name: _checked_size(directory, name) for name in names}
     except FileNotFoundError:
         return {}  # Don't create directories until a verified image is available.
@@ -168,7 +215,7 @@ def _ps2_priority(entry):
     return (not entry["is_verified"], not preferred, name, entry["id"])
 
 
-def _fetch(profile, system, folder, local):
+def _fetch(profile, system, folder, local, required):
     if system == "ps2":
         if any(size is not None for size in local.values()):
             return  # discs.py also checks for multiple local overrides.
@@ -208,7 +255,7 @@ def _fetch(profile, system, folder, local):
                     return
         raise ValueError("No supported PSX BIOS in RomM with a free local filename")
 
-    missing = [item for item in _REQUIRED[system] if local.get(item[0]) is None]
+    missing = [item for item in required if local.get(item[0]) is None]
     if not missing:
         return
     server = RomM(profile)
@@ -217,17 +264,50 @@ def _fetch(profile, system, folder, local):
         choices = [f for f in files if f["file_name"].lower() in aliases and f["file_size_bytes"] in sizes]
         if not choices:
             raise ValueError(f"No compatible {name} in RomM")
-        _install(profile, folder / name, server.download(choices[0]))
+        data = _flycast_zip(server, system, name, choices) if system in _FLYCAST_BIOS else server.download(choices[0])
+        _install(profile, folder / name, data)
 
 
-def ensure(profile, system):
-    folders = {"psx": "", "dreamcast": "dc", "ps2": "ps2", "xbox": "xbox"}
+def _flycast_zip(server, system, name, choices):
+    import romstore
+
+    reason = f"No verifiable {name} in RomM"
+    for entry in choices:
+        if not _hashes(entry):
+            continue
+        try:
+            data = server.download(entry)
+        except InvalidContent as error:
+            reason = str(error)
+            continue  # Never retry HTTP or transport failures.
+        reason = f"Invalid {name} ZIP in RomM"
+        if not data.startswith(b"PK\x03\x04"):
+            continue
+        # Reuse the bounded arcade member and CRC checks without extracting files.
+        with tempfile.TemporaryFile() as archive:
+            archive.write(data)
+            archive.flush()
+            try:
+                romstore._check_zip(archive.fileno(), system)
+            except ValueError:
+                continue
+        return data
+    raise ValueError(reason)
+
+
+def ensure(profile, system, *, board=None):
+    folders = {"psx": "", "dreamcast": "dc", "ps2": "ps2", "xbox": "xbox",
+               **dict.fromkeys(_FLYCAST_BIOS, "dc")}
     if system not in folders:
         raise ValueError("Invalid firmware system")
     folder = profile / "system" / folders[system]
-    local = _local(profile, system, folder)
+    required = _REQUIRED.get(system, ())
+    if system in _FLYCAST_BIOS:
+        name = NAOMI_BIOS.get(board, _FLYCAST_BIOS[system])
+        required = [(name, (name,), range(1, (32 << 20) + 1))]
+    local = _local(profile, system, folder, required)
     try:
-        _fetch(profile, system, folder, local)
+        _fetch(profile, system, folder, local, required)
     except UnsafeFirmwarePath:
         raise
     except (ValueError, RuntimeError, OSError) as exc:
@@ -236,7 +316,7 @@ def ensure(profile, system):
         raise ValueError("Invalid firmware catalog from RomM") from None
     finally:
         # Both a successful download and an HLE fallback may return to the emulator.
-        _local(profile, system, folder)
+        _local(profile, system, folder, required)
 
 
 def optional(profile, system):

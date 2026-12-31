@@ -34,6 +34,26 @@ class Arcade(unittest.TestCase):
                 self.assertEqual([e.text for e in node.findall("command")], [
                     f"/app/bin/retrobox-native {system} %RETROBOXID% %ROM% {core}" for core in choices])
                 self.assertEqual(runtime.CATALOG[system]["native"], "retroarch")
+
+    def test_flycast_console_and_arcade_routes(self):
+        import runtime
+        systems = ["dreamcast", "naomi", "naomi2", "naomigd", "atomiswave"]
+        self.assertTrue(set(systems) <= runtime.CATALOG.keys())
+        for tv in (False, True):
+            profile = self.root / ("tv" if tv else "pc")
+            runtime.prepare(profile, self.root / "roms", "", "/app", systems, tv)
+            xml = (profile / "ES-DE/custom_systems/es_systems.xml").read_text()
+            nodes = ET.fromstring("<root>" + xml + "</root>").findall("systemList/system")
+            for name, node in zip(systems, nodes, strict=True):
+                console = name == "dreamcast"
+                self.assertEqual(node.findtext("theme"), name)
+                self.assertEqual(node.findtext("platform"), name if console else "arcade")
+                self.assertEqual(node.findtext("extension"), ".chd .CHD .cdi .CDI" if console else ".zip .ZIP")
+                self.assertEqual(node.findtext("command"),
+                                 f"/app/bin/retrobox-native {name} %RETROBOXID% %ROM%" +
+                                 ("" if console else " flycast"))
+                self.assertIn('label="flycast"', ET.tostring(node, encoding="unicode"))
+
     def set_game(self):
         self.bundle = self.root / "bundle"
         self.pc = self.root / "pc"
@@ -60,6 +80,106 @@ Path("loaded").write_text(str(old))
 state.write_bytes(b"RASTATE\\x01MEM \\x08\\0\\0\\0" + bytes([old + 1])*8 + b"END \\0\\0\\0\\0")
 ''')
         self.exe.chmod(0o755)
+
+    def test_flycast_requires_arcade_bios_before_staging_and_resumes(self):
+        import shutil
+
+        import firmware
+        import native
+        self.set_game()
+        self.exe.write_text(self.exe.read_text() + '''
+assert Path(sys.argv[-2]).name == "flycast_libretro.so"
+nvram = Path(settings["savefile_directory"].strip('"')) / "reicast/board.zip.nvmem"
+nvram.parent.mkdir(exist_ok=True)
+if old:
+    assert nvram.read_bytes() == b"score"
+nvram.write_bytes(b"score")
+''')
+        for system in ("naomi", "naomi2", "naomigd", "atomiswave"):
+            key = Path("native") / system / "18"
+            args = self.bundle, system, "18", self.rom, "flycast"
+            with patch.object(firmware, "ensure", side_effect=ValueError("No BIOS")) as fetch:
+                with self.assertRaisesRegex(ValueError, "No BIOS"):
+                    native.run(self.pc, *args)
+                fetch.assert_called_once_with(self.pc, system)
+                self.assertFalse((self.pc / key / "pending").exists())
+            with patch.object(firmware, "ensure") as fetch:
+                native.run(self.pc, *args)
+                (self.tv / key).mkdir(parents=True)
+                shutil.copy(self.pc / key / "current.sav", self.tv / key)
+                native.run(self.tv, *args)
+                fetch.assert_called_with(self.tv, system)
+                self.assertEqual((self.tv / key / "local/loaded").read_text(), "1")
+                sizes = {}
+                native.read_bundle(self.tv / key, self.tv / key / "current.sav", sizes=sizes)
+                self.assertEqual(sizes[Path("flycast/saves/reicast/board.zip.nvmem")], 5)
+
+    def test_flycast_special_board_requires_its_own_bios_instead_of_naomi(self):
+        import native
+        self.set_game()
+        folder = self.pc / "system/dc"
+        folder.mkdir(parents=True)
+        default = folder / "naomi.zip"
+        default.write_bytes(b"generic")
+        rom = self.rom.rename(self.root / "hotd2.ZIP")
+        args = (self.pc, self.bundle, "naomi", "18", rom, "flycast")
+        with self.assertRaisesRegex(ValueError, "Pair"):
+            native.run(*args)
+        self.assertFalse((self.pc / "native/naomi/18/pending").exists())
+        default.unlink()
+        (folder / "hod2bios.zip").write_bytes(b"manual")
+        native.run(*args)
+        self.assertTrue((self.pc / "native/naomi/18/current.sav").exists())
+        other = rom.rename(self.root / "hotd2x.zip")
+        with self.assertRaisesRegex(ValueError, "Pair"):
+            native.run(self.pc, self.bundle, "naomi", "19", other, "flycast")
+
+    def test_flycast_preserves_board_memory_and_rejects_core_load_errors(self):
+        import firmware
+        import native
+        self.set_game()
+        args = (self.pc, self.bundle, "atomiswave", "31", self.rom, "flycast")
+        root = self.pc / "native/atomiswave/31"
+        for ext in ("nvmem", "nvmem2", "eeprom"):
+            chip = Path(f"flycast/saves/reicast/board.zip.{ext}")
+            with self.assertRaisesRegex(ValueError, "truncated"):
+                native.check_sizes({chip: 1}, {chip: 64}, "atomiswave")
+        with patch.object(firmware, "ensure"):
+            native.run(*args)
+            before = (root / "current.sav").read_bytes()
+            self.exe.write_text(self.exe.read_text() +
+                                'print("[libretro ERROR] Loading state failed: test", file=sys.stderr)\n')
+            with self.assertRaisesRegex(ValueError, "state error"):
+                native.run(*args)
+            with self.assertRaisesRegex(ValueError, "state error"):
+                native.recover(root)
+            self.assertEqual((root / "current.sav").read_bytes(), before)
+
+    def test_gdrom_resume_is_bound_to_disc_and_romm_id(self):
+        import firmware
+        import native
+        self.set_game()
+        folder = self.root / "roms/naomi/board.zip"
+        (folder / "board").mkdir(parents=True)
+        self.rom = self.rom.rename(folder / "board.zip")
+        marker = folder / ".retrobox-6"
+        marker.touch()
+        disc = folder / "board/gdl-0001.chd"
+        disc.write_bytes(b"first")
+        args = (self.pc, self.bundle, "naomi", "6", self.rom, "flycast")
+        root = self.pc / "native/naomi/6"
+        with patch.object(firmware, "ensure"):
+            native.run(*args)
+            before = (root / "current.sav").read_bytes()
+            disc.write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError, "ROM set"):
+                native.run(*args)
+            disc.write_bytes(b"first")
+            marker.unlink()
+            with self.assertRaisesRegex(ValueError, "GD-ROM"):
+                native.run(*args)
+            self.assertEqual((root / "current.sav").read_bytes(), before)
+            self.assertFalse((root / "pending").exists())
 
     def test_resume_after_sync_and_separate_core_slots(self):
         import shutil

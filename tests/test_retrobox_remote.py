@@ -1,6 +1,7 @@
 """Exercise the desktop install protocol without a paired account or real games."""
 import fcntl
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -47,6 +49,7 @@ class Queue(unittest.TestCase):
                                "category": "game", "missing_from_fs": False}]}
         self.content = "/api/roms/109/files/content/Test%20%231.iso"
         self.data = b"demo-disc"
+        self.companions = {}
         self.store = Mock(side_effect=self.consume)
         self.seen = []
         self.auth = uuid4().hex
@@ -75,6 +78,9 @@ class Queue(unittest.TestCase):
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+                # Don't terminate the test worker while its receipt is still being sent.
+                if self.command == "PUT" and self.path.startswith(test.queue + "/"):
+                    test.reported.set()
 
             do_POST = do_PUT = do_GET
 
@@ -105,13 +111,14 @@ class Queue(unittest.TestCase):
         if method == "GET" and path.startswith("/api/roms?"):
             offset = int(parse_qs(urlsplit(path).query)["offset"][0])
             return self.pages.get(offset, {"total": 1, "items": [self.rom]})
+        if path in self.companions:
+            return self.companions[path]
         if path == self.content:
             return self.data
         if method == "PUT" and path.startswith(self.queue + "/"):
             job = next(j for j in self.jobs if path == self.queue + "/" + j["id"])
             self.jobs.remove(job)
             self.reports.append(body)
-            self.reported.set()
             return {**job, **body}
         return 404
 
@@ -136,6 +143,79 @@ class Queue(unittest.TestCase):
         self.options["systems"] = ["mame"]
         with self.assertRaises(remote.Rejected):
             remote.select(self.rom, job, self.options)
+
+    def gdrom(self, system, nested):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("pic.bin", b"synthetic chip")
+        self.data = buffer.getvalue()
+        self.content = "/api/roms/109/files/content/board.zip"
+        self.companions["/api/roms/110/files/content/GDL-0001.CHD"] = b"disc"
+        self.options.update(systems=["arcade", "naomi", "naomi2", "naomigd", "atomiswave"])
+        self.rom.update(platform_slug=system, platform_fs_slug="arcade", fs_name="Set Folder",
+                        has_simple_single_file=False, has_multiple_files=not nested,
+                        has_nested_single_file=nested)
+        board = dict(self.rom["files"][0], id=109, is_top_level=True, file_name="board.zip",
+                     file_size_bytes=len(self.data), sha1_hash=hashlib.sha1(b"synthetic chip").hexdigest())
+        disc = dict(board, id=110, file_name="GDL-0001.CHD", is_top_level=not nested,
+                    file_size_bytes=4, sha1_hash=hashlib.sha1(b"disc").hexdigest())
+        self.rom["files"] = [disc, board]
+        return board, disc
+
+    def test_gdrom_queue_nested_and_sibling_files(self):
+        import romstore
+        self.store.side_effect = romstore.install
+        for system, nested in (("naomi", True), ("naomi2", False), ("naomigd", True)):
+            self.gdrom(system, nested)
+            for outcome in ("done", "already_installed"):
+                self.enqueue(file_ids=[109, 110])
+                self.poll()
+                self.assertEqual(self.reports.pop(), {"status": outcome})
+                game = self.library / system / "board.zip"
+                self.assertEqual((game / "board.zip").read_bytes(), self.data)
+                self.assertEqual((game / "board/gdl-0001.chd").read_bytes(), b"disc")
+                self.assertTrue((game / ".retrobox-90").is_file())
+
+    def test_gdrom_invalid_file_sets_never_download(self):
+        for change in ({"rom_id": 89}, {"category": "update"}, {"file_name": "../bad.chd"},
+                       {"file_name": "game.zip"}, {"id": 109}, {"missing_from_fs": True},
+                       {"file_size_bytes": 0}, {"file_size_bytes": 32 << 30}):
+            _, disc = self.gdrom("naomi", True)
+            disc.update(change)
+            self.enqueue(file_ids=[109, 110])
+            self.poll()
+            self.assertEqual(self.reports.pop()["status"], "failed")
+        self.gdrom("naomi2", True)
+        for ids in ([109], [110], [109, 109], [109, 111]):
+            self.enqueue(file_ids=ids)
+        self.poll()
+        self.assertEqual([r["status"] for r in self.reports], ["failed"] * 4)
+        self.gdrom("atomiswave", False)
+        self.enqueue(file_ids=[109, 110])
+        self.poll()
+        self.assertEqual(self.reports.pop()["status"], "failed")
+        self.assertFalse(any("/content/" in path for _, path, _ in self.seen))
+
+    def test_flycast_single_files(self):
+        import romstore
+        self.store.side_effect = romstore.install
+        for system, slug, name in (("dreamcast", "dc", "Game.chd"), ("dreamcast", "dc", "Other.CDI"),
+                                   ("naomi", "naomi", "board.zip"), ("naomi2", "naomi2", "board.zip"),
+                                   ("atomiswave", "atomiswave", "board.zip")):
+            if name.endswith(".zip"):
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w") as archive:
+                    archive.writestr("p1.bin", b"chip")
+                self.data = buffer.getvalue()
+            self.options["systems"] = [system, "arcade"]
+            self.rom.update(platform_slug=slug, platform_fs_slug=system, fs_name=name)
+            assert isinstance(self.data, bytes)
+            self.rom["files"][0].update(file_name=name, file_size_bytes=len(self.data))
+            self.content = f"/api/roms/109/files/content/{name}"
+            self.enqueue()
+            self.poll()
+            self.assertEqual(self.reports.pop()["status"], "done")
+            self.assertEqual((self.library / system / name).read_bytes(), self.data)
 
     def test_ciso_downloads_for_gamecube_and_wii(self):
         import romstore

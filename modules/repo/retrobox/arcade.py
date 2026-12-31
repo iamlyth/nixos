@@ -83,7 +83,8 @@ def _play(args, work, view, resume):
                         queued = True
                     else:
                         failed = True
-                if b"[ERROR]" in line and b"[State]" in line:
+                if ((b"[ERROR]" in line and b"[State]" in line)
+                        or b"Loading state failed:" in line or b"Saving state failed:" in line):
                     failed = True
                 if sink is not None:
                     try:
@@ -200,6 +201,19 @@ def launch(bundle, core, rom, work, view):
     # RomM must not silently feed another set this game's machine state.
     with rom.open("rb") as src:
         board = rom.stem + "\n" + hashlib.file_digest(src, "sha256").hexdigest()
+    if core == "flycast" and rom.parent.name == rom.name:
+        # ES-DE's folder-as-game: bind the state to the disc as well as the PIC.
+        identity = rom.parent / (".retrobox-" + work.parent.name)
+        media = rom.parent / rom.stem
+        if (not identity.is_file() or identity.is_symlink() or rom.is_symlink()
+                or media.is_symlink() or not media.is_dir()):
+            raise ValueError("Missing or mismatched GD-ROM installation")
+        discs = list(media.iterdir())
+        if (len(discs) != 1 or discs[0].suffix != ".chd" or discs[0].is_symlink()
+                or not discs[0].is_file()):
+            raise ValueError("Expected a single GD-ROM disc")
+        with discs[0].open("rb") as src:
+            board += "\n" + discs[0].name + "\n" + hashlib.file_digest(src, "sha256").hexdigest()
     marker = folder / "board"
     first_launch = not folder.exists()
     if not first_launch and (not marker.is_file() or marker.read_text() != board):

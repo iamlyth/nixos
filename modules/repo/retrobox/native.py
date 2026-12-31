@@ -46,7 +46,9 @@ def check_sizes(sizes, previous=None, system=None):
     for name, old in (previous or {}).items():
         size = sizes.get(name)
         fixed = (name.suffix.lower() in {".ps2", ".srm", ".mcd", ".vmu", ".raw"}
-                 or (system == "dreamcast" and name.suffix.lower() == ".bin"))
+                 or (system == "dreamcast" and name.suffix.lower() == ".bin")
+                 or (name.is_relative_to("flycast/saves/reicast")
+                     and name.suffix.lower() in {".nvmem", ".nvmem2", ".eeprom"}))
         if old and name.name.endswith(".state.auto") and not size and "arcade" in CATALOG.get(system, {}):
             raise ValueError("Missing arcade resume state; previous save retained")
         if (old and size == 0) or (fixed and old and (size is None or size < old)):
@@ -277,8 +279,10 @@ def run(profile, bundle, system, game, rom, core=None):
             raise ValueError("Connect a Moonlight gamepad before launching this game")
 
     def prepare_firmware():
-        if system in ("ps2", "xbox", "dreamcast"):
+        if system in ("ps2", "xbox", "dreamcast") or core == "flycast":
             import firmware
+            if system in ("naomi", "naomigd") and rom.stem in firmware.NAOMI_BIOS:
+                return firmware.ensure(profile, system, board=rom.stem)
             fetch = firmware.optional if system == "dreamcast" else firmware.ensure
             fetch(profile, system)
 

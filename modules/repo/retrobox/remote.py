@@ -15,6 +15,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from firmware import RomM
+from romstore import valid_gdrom
 from runtime import CATALOG
 
 # Only aliases from the pinned ES-DE RomMUtils::platformNameMatches.
@@ -44,18 +45,33 @@ def select(rom, job, config):
     if collection and not any(c["id"] == collection and c["is_smart"] is False
                               for c in rom["user_collections"]):
         raise Rejected("Game not in the selected Retrobox collection")
-    if (rom["id"] != job["rom_id"] or rom["missing_from_fs"] is not False
-            or rom["has_simple_single_file"] is not True or rom["has_multiple_files"] is not False
-            or len(rom["files"]) != 1):
+    files = rom["files"]
+    if (type(rom["id"]) is not int or rom["id"] != job["rom_id"] or rom["missing_from_fs"] is not False
+            or not isinstance(files, list) or len(files) not in (1, 2)):
+        raise Rejected("Expected one game file or a NAOMI ZIP and CHD")
+    for entry in files:
+        if (type(entry["rom_id"]) is not int or entry["rom_id"] != rom["id"]
+                or type(entry["id"]) is not int or entry["id"] <= 0
+                or entry["missing_from_fs"] is not False or entry["category"] not in (None, "game")):
+            raise Rejected("Queued file no longer matches the game; check the RomM scan")
+        if type(entry["file_size_bytes"]) is not int or entry["file_size_bytes"] <= 0:
+            raise Rejected("Expected a non-empty game file")
+    ids = {f["id"] for f in files}
+    if (len(ids) != len(files) or any(type(i) is not int for i in job["file_ids"])
+            or sorted(ids) != sorted(job["file_ids"])):
+        raise Rejected("Queued files changed; check the RomM scan")
+    if sum(f["file_size_bytes"] for f in files) > 32 << 30:
+        raise Rejected("Expected a game up to 32 GiB")
+    if len(files) == 2:
+        # A nested CHD doesn't count towards RomM's has_multiple_files flag.
+        board, disc = sorted(files, key=lambda f: not f["file_name"].lower().endswith(".zip"))
+        if board["is_top_level"] is not True or not valid_gdrom(system, board, disc):
+            raise Rejected("Expected a NAOMI shortname ZIP and one GD-ROM CHD")
+        return system, board["file_name"], (board, disc)
+    entry, = files
+    if (rom["has_simple_single_file"] is not True or rom["has_multiple_files"] is not False
+            or entry["is_top_level"] is not True or entry["file_name"] != rom["fs_name"]):
         raise Rejected("Retrobox needs one flat, available game file")
-    entry, = rom["files"]
-    if (entry["rom_id"] != rom["id"] or type(entry["id"]) is not int or entry["id"] <= 0
-            or job["file_ids"] != [entry["id"]] or entry["is_top_level"] is not True
-            or entry["missing_from_fs"] is not False or entry["category"] not in (None, "game")
-            or entry["file_name"] != rom["fs_name"]):
-        raise Rejected("Queued file no longer matches the game; check the RomM scan")
-    if type(entry["file_size_bytes"]) is not int or not 0 < entry["file_size_bytes"] <= 32 << 30:
-        raise Rejected("Expected a non-empty game up to 32 GiB")
     raw = entry["file_name"]
     # ES-DE leaves backticks and pipes unescaped and expands more variables after %ROM%.
     if not raw.isprintable() or re.search(r"[/\\`|]|%.*%", raw) or raw.strip().startswith("."):
@@ -234,11 +250,13 @@ def install(client, queue, job, profile, config, store):
         raise Rejected("Invalid ROM id")
     rom = get(f'/api/roms/{job["rom_id"]}')
     system, name, entry = select(rom, job, config)
-    require_unique_match(get, rom, name, config["collectionId"])
+    # For a pair the visible library record is a folder, not the board ZIP.
+    record = sanitized(rom["fs_name"]) if isinstance(entry, tuple) else name
+    require_unique_match(get, rom, record, config["collectionId"])
     check()
     check_idle(profile)
     return store(Path(config["library"]), system, name, entry,
-                 lambda: content(client, entry), check, desktop_idle(profile))
+                 lambda item=entry: content(client, item), check, desktop_idle(profile))
 
 
 def serve(profile, config, store, pause=time.sleep):

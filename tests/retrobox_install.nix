@@ -13,6 +13,8 @@ let
   runsInstaller = host: host.config.systemd.services ? retrobox-installer;
 in
 assert desktop.config.programs.retrobox.remoteInstall.enable;
+assert builtins.all (s: builtins.elem s desktop.config.programs.retrobox.systems)
+  [ "dreamcast" "naomi" "naomi2" "naomigd" "atomiswave" ];
 assert runsInstaller desktop;
 assert !runsInstaller desktopOptOut;
 assert !runsInstaller laptop;

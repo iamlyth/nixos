@@ -1,11 +1,12 @@
 --- a/es-app/src/RomM/RomMUtils.cpp
 +++ b/es-app/src/RomM/RomMUtils.cpp
-@@ -271,4 +271,9 @@
+@@ -271,4 +271,10 @@
          const std::string fsSlugLower {Utils::String::toLower(rommFsSlug)};
  
-+        // EmulatorJS routes these by canonical platform, not by the ROMs folder.
++        // Match arcade boards by canonical platform, not by the ROMs folder.
 +        if (slugLower == "arcade" || slugLower == "mame" || slugLower == "fba" ||
-+            slugLower == "fbneo" || slugLower == "neogeoaes" || slugLower == "neogeomvs")
++            slugLower == "fbneo" || slugLower == "neogeoaes" || slugLower == "neogeomvs" ||
++            slugLower == "naomi" || slugLower == "naomi2" || slugLower == "naomigd" || slugLower == "atomiswave")
 +            return esdeLower == slugLower;
 +
          if (esdeLower == slugLower || esdeLower == fsSlugLower)

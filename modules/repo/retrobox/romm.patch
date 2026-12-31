@@ -29,19 +29,43 @@
      , mCurrentSystem {nullptr}
      , mCurrentSystemProcessed {0}
      , mCurrentSystemTotal {0}
-@@ -426,7 +427,10 @@
+@@ -426,7 +427,33 @@
          bool addedAny {false};
  
-         for (const auto& rom : result.roms) {
+-        for (const auto& rom : result.roms) {
 -            if (rom.fsName.empty())
-+            // Flat, uncompressed cartridge files only. Don't present a file we can't play.
-+            if (rom.fsName.empty() || rom.hasMultipleFiles ||
-+                !RomMUtils::hasExtension(system->getExtensions(),
-+                                        Utils::FileSystem::getExtension(rom.fsName)))
++        // RomM only counts top-level files. A nested GD-ROM can therefore
++        // look like a single file. Use the installer's local ID, not the title.
++        std::unordered_map<std::string, std::string> boards;
++        if (system->getName() == "naomi" || system->getName() == "naomi2" ||
++            system->getName() == "naomigd") {
++            for (const auto& path : Utils::FileSystem::getDirContent(system->getStartPath())) {
++                const auto name = Utils::FileSystem::getFileName(path);
++                if (!RomMUtils::hasExtension(system->getExtensions(),
++                                             Utils::FileSystem::getExtension(name)) ||
++                    !Utils::FileSystem::isDirectory(path) ||
++                    !Utils::FileSystem::isRegularFile(path + "/" + name))
++                    continue;
++                for (const auto& child : Utils::FileSystem::getDirContent(path)) {
++                    const auto key = Utils::FileSystem::getFileName(child);
++                    if (key.rfind(".retrobox-", 0) == 0 && Utils::FileSystem::isRegularFile(child))
++                        boards[key] = name;
++                }
++            }
++        }
++        for (auto& rom : result.roms) {
++            const auto board = boards.find(".retrobox-" + std::to_string(rom.id));
++            if (board != boards.end()) {
++                rom.hasMultipleFiles = true;
++                rom.mainFileName = board->second;
++            }
++            else if (rom.fsName.empty() || rom.hasMultipleFiles ||
++                     !RomMUtils::hasExtension(system->getExtensions(),
++                                             Utils::FileSystem::getExtension(rom.fsName)))
                  continue;
              seenRomIds.insert(rom.id);
  
-@@ -508,6 +512,8 @@
+@@ -508,6 +535,8 @@
                      continue;
                  }
                  existingLocal->metadata.set("rommid", std::to_string(rom.id));
@@ -50,12 +74,12 @@
                  RomMUtils::mergeLastPlayed(existingLocal, rom.lastPlayed);
                  continue;
              }
-@@ -519,6 +525,9 @@
+@@ -519,6 +548,9 @@
                  continue;
              }
  
 +            // The TV can link an installed file above but cannot install remote entries.
-+            if (std::getenv("RETROBOX_READ_ONLY"))
++            if (rom.hasMultipleFiles || std::getenv("RETROBOX_READ_ONLY"))
 +                continue;
              FileData* newGame {new FileData(GAME, desiredPath, system->getSystemEnvData(), system)};
              newGame->metadata.set("name", displayName);

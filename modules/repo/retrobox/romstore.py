@@ -1,8 +1,11 @@
-"""Stream one RomM file into the desktop library without replacing any game."""
+"""Stream RomM downloads into the desktop library without replacing any game."""
+import ctypes
 import hashlib
 import io
 import os
+import re
 import stat
+import tempfile
 import time
 import zipfile
 import zlib
@@ -108,17 +111,132 @@ def _transfer(game, entry, source, check, existing, zipped):
         raise ValueError("ROM size or checksum mismatch")
 
 
-def install(library: Path, system: str, name: str, entry: dict, source, check, commit=None):
+def _platform(stack, library, system):
+    root = _directory(stack, library)
+    try:
+        os.mkdir(system, 0o755, dir_fd=root)
+        created = True
+    except FileExistsError:
+        created = False
+    directory = _directory(stack, system, root)
+    if created:
+        os.fchmod(directory, 0o755)
+    return root, directory
+
+
+def _check_platform(library, system, root, directory):
+    if (not os.path.samestat(os.fstat(root), library.lstat())
+            or not os.path.samestat(os.fstat(directory), os.lstat(system, dir_fd=root))):
+        raise ValueError("ROM library changed during install")
+
+
+def _publish_folder(parent, destination, name):
+    # Ordinary rename can silently replace an empty destination directory.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(parent, b"ready", destination, os.fsencode(name), 1):  # RENAME_NOREPLACE
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def _identity(directory, name, folder=False):
+    info = os.lstat(name, dir_fd=directory)
+    if not (stat.S_ISDIR if folder else stat.S_ISREG)(info.st_mode):
+        raise ValueError("Unsafe GD-ROM path")
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def valid_gdrom(system, board, disc):
+    return (system in ("naomi", "naomi2", "naomigd")
+            and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}\.(zip|ZIP)", board["file_name"]) is not None
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}\.(chd|CHD)", disc["file_name"]) is not None
+            and board["file_size_bytes"] <= _zip_limit(system))
+
+
+def install_gdrom(library, system, game, files, source, check, commit=None):
+    # ES-DE treats board.zip/board.zip as one game. Flycast looks for the
+    # GD-ROM under board/ relative to the actual ZIP. Never use server paths.
+    board, disc = files
+    name, chd = board["file_name"], disc["file_name"].lower()
+    if type(game) is not int or game <= 0 or not valid_gdrom(system, board, disc):
+        raise ValueError("Expected a short board ZIP and GD-ROM filename")
+    stem = Path(name).stem
+    marker = f".retrobox-{game}"
     with ExitStack() as stack:
-        root = _directory(stack, library)
-        try:
-            os.mkdir(system, 0o755, dir_fd=root)
-            created = True
-        except FileExistsError:
-            created = False
-        directory = _directory(stack, system, root)
-        if created:
-            os.fchmod(directory, 0o755)
+        root, directory = _platform(stack, library, system)
+        matches = [n for n in os.listdir(directory) if n.casefold() == name.casefold()]
+        if matches and matches != [name]:
+            raise ValueError("Ambiguous GD-ROM name")
+
+        def transfer(entry, parent=None):
+            if parent is None:
+                # A killed worker must leave neither a partial disc nor a complete board ZIP.
+                raw = os.open(".", os.O_RDWR | os.O_TMPFILE, 0o600, dir_fd=root)
+            else:
+                filename = name if entry is board else chd
+                raw = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            out = stack.enter_context(os.fdopen(raw, "rb" if matches else "w+b"))
+            _transfer(out, entry, lambda: source(entry), check, bool(matches), entry is board)
+            out.flush()
+            if os.fstat(raw).st_size != entry["file_size_bytes"]:
+                raise ValueError("GD-ROM size mismatch")
+            if entry is board:
+                _check_zip(raw, system)
+            if not matches:
+                os.fchmod(raw, 0o644)
+                os.fsync(raw)
+            return raw
+
+        if matches:
+            folder = _directory(stack, name, directory)
+            media = _directory(stack, stem, folder)
+
+            def snapshot():
+                if set(os.listdir(folder)) != {marker, name, stem} or os.listdir(media) != [chd]:
+                    raise ValueError("Incomplete or conflicting GD-ROM set")
+                return (_identity(directory, name, True), _identity(folder, stem, True),
+                        _identity(folder, marker), _identity(folder, name), _identity(media, chd))
+
+            before = snapshot()
+            transfer(board, folder)
+            transfer(disc, media)
+        else:
+            space = os.fstatvfs(root)
+            if space.f_bavail * space.f_frsize < sum(f["file_size_bytes"] for f in files) + (16 << 20):
+                raise ValueError("Not enough free space for this GD-ROM")
+            board_fd = transfer(board)
+            disc_fd = transfer(disc)
+        check()
+        with commit if commit is not None else nullcontext():
+            _check_platform(library, system, root, directory)
+            if matches != [n for n in os.listdir(directory) if n.casefold() == name.casefold()]:
+                raise ValueError("GD-ROM changed during install")
+            if matches:
+                if before != snapshot():
+                    raise ValueError("GD-ROM changed during install")
+                return "already_installed"
+            # Only local metadata operations between naming the downloads and publication.
+            with tempfile.TemporaryDirectory(dir=f"/proc/self/fd/{root}") as stage:
+                parent = _directory(stack, stage)
+                os.mkdir("ready", dir_fd=parent)
+                folder = _directory(stack, "ready", parent)
+                os.mkdir(stem, dir_fd=folder)
+                media = _directory(stack, stem, folder)
+                os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=folder))
+                os.fchmod(folder, 0o755)
+                os.fchmod(media, 0o755)
+                os.link(f"/proc/self/fd/{board_fd}", name, dst_dir_fd=folder, follow_symlinks=True)
+                os.link(f"/proc/self/fd/{disc_fd}", chd, dst_dir_fd=media, follow_symlinks=True)
+                _publish_folder(parent, directory, name)
+        for fd in (media, folder, directory):
+            os.fsync(fd)
+        return "done"
+
+
+def install(library: Path, system: str, name: str, entry: dict | tuple, source, check, commit=None):
+    if isinstance(entry, tuple):
+        return install_gdrom(library, system, entry[0]["rom_id"], entry, source, check, commit)
+    with ExitStack() as stack:
+        root, directory = _platform(stack, library, system)
 
         size = entry["file_size_bytes"]
         zipped = name.lower().endswith(".zip")
@@ -143,9 +261,8 @@ def install(library: Path, system: str, name: str, entry: dict, source, check, c
             check()
             # Exclude the desktop only for the final path checks and atomic link.
             with commit if commit is not None else nullcontext():
-                if (not os.path.samestat(os.fstat(root), library.lstat())
-                        or not os.path.samestat(os.fstat(directory), os.lstat(system, dir_fd=root))
-                        or _existing(directory, system, name, size) != existing):
+                _check_platform(library, system, root, directory)
+                if _existing(directory, system, name, size) != existing:
                     raise ValueError("ROM library changed during install")
                 if existing:
                     return "already_installed"

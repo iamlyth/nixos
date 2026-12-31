@@ -2,7 +2,9 @@
 import hashlib
 import importlib
 import io
+import multiprocessing
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -51,6 +53,97 @@ class RomStore(unittest.TestCase):
                 put("arcade", "bad.zip", invalid)
         with self.assertRaises(ValueError):
             put("gba", "test.zip", data)
+
+    def test_gdrom_publishes_as_one_game_and_replays_without_replacing(self):
+        board, disc = archive("p1.bin"), b"synthetic disc"
+        game = self.library / "naomi/board.zip"
+        files = ({"file_name": "board.zip", "file_size_bytes": len(board)},
+                 {"file_name": "gdl-0001.chd", "file_size_bytes": len(disc),
+                  "sha1_hash": hashlib.sha1(disc).hexdigest()})
+
+        def put(data=disc, check=lambda: None):
+            return self.store.install_gdrom(self.library, "naomi", 90, files,
+                                            lambda f: io.BytesIO(board if f is files[0] else data), check)
+
+        for bad in (b"cut", b"!" * len(disc)):
+            with self.assertRaises(ValueError):
+                put(bad)
+            self.assertFalse(game.exists())
+
+        def cancel():
+            self.assertFalse(game.exists())
+            raise InterruptedError
+
+        with self.assertRaises(InterruptedError):
+            put(check=cancel)
+        self.assertEqual(list((self.library / "naomi").iterdir()), [])
+        self.assertEqual(put(), "done")
+        self.assertEqual((game / "board.zip").read_bytes(), board)
+        path = game / "board/gdl-0001.chd"
+        self.assertEqual(path.read_bytes(), disc)
+        inode = path.stat().st_ino
+        self.assertTrue((game / ".retrobox-90").is_file())
+        self.assertEqual(put(), "already_installed")
+        self.assertEqual(path.stat().st_ino, inode)
+        path.write_bytes(b"?" * len(disc))
+        with self.assertRaises(ValueError):
+            put()
+        self.assertEqual(path.read_bytes(), b"?" * len(disc))
+        path.unlink()
+        path.symlink_to(game / "board.zip")
+        with self.assertRaises((ValueError, OSError)):
+            put()
+
+    def test_gdrom_worker_death_leaves_no_downloads_and_can_retry(self):
+        board, disc = archive("p1.bin"), bytes(2 << 20)
+        files = ({"file_name": "board.zip", "file_size_bytes": len(board)},
+                 {"file_name": "gdl-0001.chd", "file_size_bytes": len(disc)})
+
+        class Interrupted(io.BytesIO):
+            def read1(self, size=-1):
+                if self.tell():  # Board complete, first MiB of the disc written.
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return super().read1(size)
+
+        def terminate():
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        def put(stream=io.BytesIO, check=lambda: None):
+            return self.store.install_gdrom(self.library, "naomi", 90, files,
+                                            lambda f: io.BytesIO(board) if f is files[0] else stream(disc), check)
+
+        for sig, args in ((signal.SIGKILL, (Interrupted,)), (signal.SIGTERM, (io.BytesIO, terminate))):
+            with self.subTest(sig=sig):
+                worker = multiprocessing.get_context("fork").Process(target=put, args=args)
+                worker.start()
+                worker.join()
+                self.assertEqual(worker.exitcode, -sig)
+                self.assertEqual(list(self.library.rglob("*")), [self.library / "naomi"])
+        self.assertEqual(put(), "done")
+        game = self.library / "naomi/board.zip"
+        self.assertEqual((game / "board.zip").read_bytes(), board)
+        self.assertEqual((game / "board/gdl-0001.chd").read_bytes(), disc)
+
+    def test_gdrom_refuses_racing_directory_and_redirected_library(self):
+        board, disc = archive("p1.bin"), b"disc"
+        files = ({"file_name": "board.zip", "file_size_bytes": len(board)},
+                 {"file_name": "gdl-0001.chd", "file_size_bytes": len(disc)})
+        folder = self.library / "naomi2"
+        game = folder / "board.zip"
+
+        def put(check):
+            self.store.install_gdrom(self.library, "naomi2", 90, files,
+                                     lambda f: io.BytesIO(board if f is files[0] else disc), check)
+
+        with self.assertRaises((ValueError, FileExistsError)):
+            put(game.mkdir)
+        self.assertEqual(list(game.iterdir()), [])
+        game.rmdir()
+        folder.rmdir()
+        folder.symlink_to(self.library)
+        with self.assertRaises(ValueError):
+            put(lambda: None)
+        self.assertFalse(game.exists())
 
     def test_publish_only_after_complete_transfer_and_check(self):
         stream = io.BytesIO(b"test")
