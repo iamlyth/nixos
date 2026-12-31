@@ -137,6 +137,21 @@ class Queue(unittest.TestCase):
         with self.assertRaises(remote.Rejected):
             remote.select(self.rom, job, self.options)
 
+    def test_ciso_downloads_for_gamecube_and_wii(self):
+        import romstore
+        self.store.side_effect = romstore.install
+        self.options["systems"] = ["gc", "wii"]
+        for system, slug in (("gc", "ngc"), ("wii", "wii")):
+            for name in ("First.ciso", "Second.CISO"):
+                with self.subTest(system=system, name=name):
+                    self.rom.update(platform_slug=slug, platform_fs_slug=system, fs_name=name)
+                    self.rom["files"][0]["file_name"] = name
+                    self.content = f"/api/roms/109/files/content/{name}"
+                    self.enqueue()
+                    self.poll()
+                    self.assertEqual(self.reports.pop()["status"], "done")
+                    self.assertEqual((self.library / system / name).read_bytes(), self.data)
+
     def test_claim_by_file_id_stream_and_report(self):
         self.enqueue()
         self.poll()

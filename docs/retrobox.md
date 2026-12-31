@@ -113,9 +113,9 @@ Use one linked, single-file RomM entry per game. **Pair each device separately t
 | --- | --- | --- | --- |
 | `dreamcast` | Flycast | CHD | [Per-game VMUs](https://github.com/flyinghead/flycast/blob/b515623c6a88a10b76417891119cbe5c02faee23/shell/libretro/oslib.cpp#L40-L68), not the system flash |
 | `ps2` | PCSX2 | ISO, CHD | Private memory-card directory, one active card |
-| `gc` | Dolphin | ISO, GCM, RVZ | Slot A GCI folder, no shared card |
+| `gc` | Dolphin | ISO, GCM, RVZ, CISO | Slot A GCI folder, no shared card |
 | `xbox` | xemu (experimental) | Xbox disc ISO | Bounded changes to the private HDD's E: partition; see below |
-| `wii` | Dolphin | ISO, RVZ, WBFS | Disc title's `data/` only, not the NAND, SD or system titles |
+| `wii` | Dolphin | ISO, RVZ, WBFS, CISO | Disc title's `data/` only, not the NAND, SD or system titles |
 | `psp` | PPSSPP | ISO, CSO | [Memory stick](https://github.com/hrydgard/ppsspp/blob/ee224a78aaec4f103eb1fc0cc41f6273b3336f10/libretro/libretro.cpp#L1270-L1315) `PSP/SAVEDATA` only; the matching assets ship in the Nix package |
 | `megadrive` | Genesis Plus GX | MD, GEN, BIN | Per-game battery save |
 | `mastersystem` | Genesis Plus GX | SMS | Per-game battery save |
