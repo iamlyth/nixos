@@ -35,6 +35,13 @@ def prepare(home, roms, server, bundle, systems, tv):
         ET.SubElement(system, "extension").text = " ".join(
             f".{ext} .{ext.upper()}" for ext in entry["extensions"]
         )
+        if "arcade" in entry:
+            for core in entry["arcade"]:
+                cmd = f"{bundle}/bin/retrobox-native {name} %RETROBOXID% %ROM% {core}"
+                ET.SubElement(system, "command", label=core).text = cmd
+            ET.SubElement(system, "platform").text = "arcade"
+            ET.SubElement(system, "theme").text = "neogeo" if name.startswith("neogeo") else "arcade"
+            continue
         if "native" in entry:
             label = entry.get("core", entry["native"])
             command = f"{bundle}/bin/retrobox-native {name} %RETROBOXID% %ROM%"
@@ -135,6 +142,9 @@ def main():
         prepare(home, library, config["server"], config["bundle"], config["systems"], tv)
         env = environment(home, os.environ, tv)
         env["RETROBOX_BUNDLE"] = config["bundle"]
+        env.pop("RETROBOX_CONTROLS", None)
+        if config.get("controls"):
+            env["RETROBOX_CONTROLS"] = config["controls"]
         native = [s for s in config["systems"] if "native" in CATALOG[s]]
         env["RETROBOX_NATIVE"] = ":" + ":".join(native) + ":"
         env["RETROBOX_DEVICE"] = "Retrobox / " + config["host"] + (" / Wolf" if tv else "")

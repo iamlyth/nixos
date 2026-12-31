@@ -11,7 +11,12 @@ from pathlib import Path
 
 from runtime import CATALOG
 
-_ZIP_LIMIT = 64 << 20
+
+def _zip_limit(system):
+    # Arcade archives contain all the board's chips, not a single cartridge.
+    return 512 << 20 if "arcade" in CATALOG[system] else 64 << 20
+
+
 _PLAYABLE = {"." + ext for row in CATALOG.values() for ext in row["extensions"]}
 
 
@@ -24,10 +29,11 @@ class _ZipReader(io.FileIO):
 
 
 def _check_zip(fd, system):
+    arcade = "arcade" in CATALOG[system]
     try:
         with _ZipReader(fd, closefd=False) as raw, zipfile.ZipFile(raw) as archive:
             files = archive.infolist()
-            if len(files) > 64 or sum(f.file_size for f in files) > _ZIP_LIMIT:
+            if len(files) > (1024 if arcade else 64) or sum(f.file_size for f in files) > _zip_limit(system):
                 raise zipfile.BadZipFile
             games = []
             for f in files:
@@ -36,6 +42,8 @@ def _check_zip(fd, system):
                         or path.is_absolute() or ".." in path.parts or "\\" in f.filename
                         or stat.S_ISLNK(f.external_attr >> 16)):
                     raise zipfile.BadZipFile
+                if arcade and path.suffix.lower() in (".zip", ".7z", ".rar"):
+                    raise zipfile.BadZipFile
                 if not f.is_dir() and path.suffix.lower() in _PLAYABLE:
                     games.append(path.suffix.lower() if f.file_size else None)
                 with archive.open(f) as member:
@@ -43,9 +51,12 @@ def _check_zip(fd, system):
                         pass
                     if member.tell() != f.file_size:
                         raise zipfile.BadZipFile
-            if games != ["." + system] or len(set(archive.namelist())) != len(files):
+            playable = any(f.file_size and not f.is_dir() for f in files) if arcade else games == ["." + system]
+            if not playable or len(set(archive.namelist())) != len(files):
                 raise zipfile.BadZipFile
     except (zipfile.BadZipFile, ValueError, RuntimeError, EOFError, zlib.error, OverflowError):
+        if arcade:
+            raise ValueError("Invalid arcade ZIP; expected an intact chip set") from None
         raise ValueError("Invalid ZIP; expected one playable ROM with valid CRC") from None
 
 
@@ -111,7 +122,7 @@ def install(library: Path, system: str, name: str, entry: dict, source, check, c
 
         size = entry["file_size_bytes"]
         zipped = name.lower().endswith(".zip")
-        if zipped and size > _ZIP_LIMIT:
+        if zipped and size > _zip_limit(system):
             raise ValueError("ROM ZIP too large")
         existing = _existing(directory, system, name, size)
         if existing:

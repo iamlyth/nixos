@@ -35,6 +35,23 @@ class RomStore(unittest.TestCase):
         return self.store.install(self.library, "gba", self.game.name, entry,
                                   source or (lambda: io.BytesIO(data)), check)
 
+    def test_arcade_chip_set_keeps_all_members_and_checks_crc_and_paths(self):
+        data = archive("p1.bin", "p2.bin", "audio.rom", "board/graphics.1a")
+
+        def put(system, name, payload):
+            return self.store.install(self.library, system, name, {"file_size_bytes": len(payload)},
+                                      lambda: io.BytesIO(payload), lambda: None)
+
+        for system in ("arcade", "mame", "fbneo", "fba", "neogeoaes", "neogeomvs"):
+            self.assertEqual(put(system, "test.zip", data), "done")
+            self.assertEqual((self.library / system / "test.zip").read_bytes(), data)
+        for invalid in (archive(), archive("../p.bin"), archive("nested.zip"),
+                        data.replace(b"payload", b"invalid"), archive("/a")):
+            with self.assertRaises(ValueError):
+                put("arcade", "bad.zip", invalid)
+        with self.assertRaises(ValueError):
+            put("gba", "test.zip", data)
+
     def test_publish_only_after_complete_transfer_and_check(self):
         stream = io.BytesIO(b"test")
         checks = []

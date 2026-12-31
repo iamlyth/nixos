@@ -1,0 +1,34 @@
+--- a/es-app/src/RomM/RomMUtils.cpp
++++ b/es-app/src/RomM/RomMUtils.cpp
+@@ -271,4 +271,9 @@
+         const std::string fsSlugLower {Utils::String::toLower(rommFsSlug)};
+ 
++        // EmulatorJS routes these by canonical platform, not by the ROMs folder.
++        if (slugLower == "arcade" || slugLower == "mame" || slugLower == "fba" ||
++            slugLower == "fbneo" || slugLower == "neogeoaes" || slugLower == "neogeomvs")
++            return esdeLower == slugLower;
++
+         if (esdeLower == slugLower || esdeLower == fsSlugLower)
+             return true;
+--- a/es-app/src/RomM/RomMLibrarySync.cpp
++++ b/es-app/src/RomM/RomMLibrarySync.cpp
+@@ -238,6 +238,7 @@
+                 continue;
+             for (const auto& id : system->getPlatformIds()) {
+-                if (RomMUtils::platformNameMatches(PlatformIds::getPlatformName(id), platform.slug,
+-                                                   platform.fsSlug)) {
++                const std::string key {id == PlatformIds::ARCADE ? system->getName() :
++                                                                   PlatformIds::getPlatformName(id)};
++                if (RomMUtils::platformNameMatches(key, platform.slug, platform.fsSlug)) {
+                     matchedPlatform = &platform;
+                     break;
+--- a/es-app/src/SystemData.cpp
++++ b/es-app/src/SystemData.cpp
+@@ -1105,5 +1105,6 @@
+                     continue;
+                 for (const std::string& token : platformStrs) {
+-                    if (RomMUtils::platformNameMatches(token, platform.slug, platform.fsSlug)) {
++                    const std::string& key {token == "arcade" ? name : token};
++                    if (RomMUtils::platformNameMatches(key, platform.slug, platform.fsSlug)) {
+                         matchesRomMPlatform = true;
+                         claimedRomMPlatformIds.insert(platform.id);

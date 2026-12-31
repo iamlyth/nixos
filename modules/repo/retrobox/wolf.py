@@ -16,11 +16,13 @@ def readonly(source, dest=None):
             "ReadOnly": True, "BindOptions": {"NonRecursive": True}}
 
 
-def application(image, launcher, closure, library):
+def application(image, launcher, closure, library, controls=None):
     # GoW manages a private persistent profile-data/tv/WolfRetrobox home.
     # Bind exactly the app closure, not the host store, home or desktop sockets.
     mounts = [readonly(library), readonly(launcher, "/opt/gow/launch-comp.sh")]
     mounts.extend(readonly(p) for p in closure)
+    if controls:
+        mounts.append({**readonly(controls), "ReadOnly": False})
     host = {"Mounts": mounts, "NetworkMode": "bridge", "IpcMode": "private",
             "Privileged": False, "SecurityOpt": ["no-new-privileges:true"],
             "CapAdd": ["MKNOD", "SYS_NICE", "NET_ADMIN", "NET_RAW"], "ShmSize": 1073741824}
@@ -79,5 +81,5 @@ if __name__ == "__main__":
     if sys.argv[2:] == ["remove"]:
         update(config, None)
     else:
-        image, script, paths, library = sys.argv[2:]
-        update(config, application(image, script, Path(paths).read_text().splitlines(), library))
+        image, script, paths, library, *controls = sys.argv[2:]
+        update(config, application(image, script, Path(paths).read_text().splitlines(), library, *controls))

@@ -2,6 +2,7 @@
 import contextlib
 import fcntl
 import hashlib
+import json
 import os
 import re
 import stat
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+CATALOG = json.loads(Path(__file__).with_name("systems.json").read_text())
 LIMIT = 256 << 20
 MAX_FILES = 4096
 RECORD = struct.Struct(">HI")  # UTF-8 path length, file length. No links or compression.
@@ -45,6 +47,8 @@ def check_sizes(sizes, previous=None, system=None):
         size = sizes.get(name)
         fixed = (name.suffix.lower() in {".ps2", ".srm", ".mcd", ".vmu", ".raw"}
                  or (system == "dreamcast" and name.suffix.lower() == ".bin"))
+        if old and name.name.endswith(".state.auto") and not size and "arcade" in CATALOG.get(system, {}):
+            raise ValueError("Missing arcade resume state; previous save retained")
         if (old and size == 0) or (fixed and old and (size is None or size < old)):
             raise ValueError(f"Missing or truncated card: {name}; previous copy retained")
 
@@ -86,6 +90,16 @@ def read_bundle(root, current, dest=None, sizes=None):
                 if dest is not None:
                     with (dest / name).open("xb") as out:
                         out.write(data)
+                continue
+            if name.name.endswith(".state.auto") and "arcade" in CATALOG.get(root.parent.name, {}):
+                import arcade
+                data = consume(remaining)
+                arcade.validate_state(data)
+                if dest is not None:
+                    (dest / name).parent.mkdir(parents=True, exist_ok=True)
+                    with (dest / name).open("xb") as out:
+                        out.write(data)
+                folders.update(name.parents)
                 continue
             folders.update(name.parents)
             if dest is not None:
@@ -163,7 +177,7 @@ def seal(root, before, failed=False):
                     raise ValueError(f"Unfinished or empty save, local files retained in {view}")
                 out.flush()
                 os.fsync(out.fileno())
-                if root.parent.name == "xbox":
+                if root.parent.name == "xbox" or "arcade" in CATALOG.get(root.parent.name, {}):
                     read_bundle(root, temp)
                 if current.exists():
                     with tempfile.TemporaryDirectory(dir=root) as scratch:
@@ -187,6 +201,9 @@ def recover(root):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = root / "current.sav"
         before = read_bundle(root, current) if current.exists() else None
+        if "arcade" in CATALOG.get(root.parent.name, {}):
+            import arcade
+            arcade.recover_states(root / "pending", CATALOG[root.parent.name]["arcade"])
         seal(root, before)
 
 
@@ -208,6 +225,10 @@ def session(root, *, preflight=None):
         try:
             yield pending
         except BaseException:
+            if "arcade" in CATALOG.get(root.parent.name, {}):
+                import arcade
+                if (pending / arcade.STATE_ERROR).exists():
+                    raise
             seal(root, before, failed=True)
             raise
         seal(root, before)
@@ -237,13 +258,13 @@ def launch_core(bundle, core, rom, work, view):
                            "-L", bundle / "cores" / f"{core}_libretro.so", rom], cwd=work, check=False).returncode
 
 
-def run(profile, bundle, system, game, rom):
-    import json
-    catalog = json.loads(Path(__file__).with_name("systems.json").read_text())
-    entry = catalog.get(system, {})
+def run(profile, bundle, system, game, rom, core=None):
+    entry = CATALOG.get(system, {})
     if ("native" not in entry or not re.fullmatch("[1-9][0-9]*", game)
             or not rom.is_file() or rom.suffix[1:].lower() not in entry["extensions"]):
         raise ValueError("Expected a supported game linked to a RomM ID")
+    if core not in entry.get("arcade", [None]):
+        raise ValueError("Unsupported arcade core for this system")
     root = profile / "native" / system / game
     work = root / "local"
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -265,6 +286,9 @@ def run(profile, bundle, system, game, rom):
         if system == "xbox":
             import xbox
             status = xbox.run(exe, rom, profile, work, view)
+        elif core is not None:
+            import arcade
+            status = arcade.launch(bundle, core, rom, work, view)
         elif entry["native"] == "retroarch":
             status = launch_core(bundle, entry["core"], rom, work, view)
         else:
@@ -291,10 +315,10 @@ if __name__ == "__main__":
         except (ValueError, OSError) as error:
             sys.exit(f"Retrobox: {error}")
         sys.exit(0)
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit("Use ES-DE to launch a Retrobox game")
     try:
         run(Path.home(), Path(os.environ["RETROBOX_BUNDLE"]), sys.argv[1], sys.argv[2],
-            Path(sys.argv[3]).absolute())
+            Path(sys.argv[3]).absolute(), *sys.argv[4:])
     except (ValueError, OSError, RuntimeError) as error:
         sys.exit(f"Retrobox: {error}")

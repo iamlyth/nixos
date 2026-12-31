@@ -100,7 +100,7 @@ stdenv.mkDerivation {
     SDL2
   ];
 
-  patches = [ ./romm.patch ./save-sync.patch ./native.patch ];
+  patches = [ ./romm.patch ./save-sync.patch ./native.patch ./arcade.patch ];
   postPatch = ''
     cp ${./NativeSave.h} es-app/src/RomM/SaveSync/NativeSave.h
     cp ${./Retrobox.h} es-app/src/RomM/SaveSync/Retrobox.h

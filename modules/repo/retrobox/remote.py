@@ -33,6 +33,9 @@ def sanitized(name):
 
 def select(rom, job, config):
     slugs = {rom[key].lower() for key in ("platform_slug", "platform_fs_slug") if rom.get(key)}
+    slug = (rom.get("platform_slug") or "").lower()
+    if "arcade" in CATALOG.get(slug, {}):
+        slugs = {slug}  # A RomM Arcade platform can itself live under roms/mame.
     matches = [s for s in config["systems"] if s in slugs or slugs.intersection(ALIASES.get(s, ()))]
     if len(matches) != 1:
         raise Rejected("Platform not enabled or ambiguous in Retrobox")

@@ -266,7 +266,14 @@
             inherit system;
             modules = [
               self.nixosModules.retrobox
-              { programs.retrobox.enable = true; }
+              {
+                programs.retrobox.enable = true;
+                nixpkgs.config.allowUnfreePredicate = pkg: inputs.nixpkgs-unstable.lib.elem
+                  (inputs.nixpkgs-unstable.lib.getName pkg) [
+                    "libretro-mame2003-plus" "libretro-mame2003" "libretro-fbneo"
+                    "libretro-fbalpha2012_cps1" "libretro-fbalpha2012_cps2"
+                  ];
+              }
             ];
           }).config.programs.retrobox.package;
 

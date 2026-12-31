@@ -14,7 +14,7 @@ This builds ES-DE from source the first time. It does not enable a service, chan
 
 ## Enable on one computer
 
-Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` together. For a host file under `hosts/`, the minimal example is:
+Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` together. The default arcade cores require permission for unfree MAME and FinalBurn packages in the host's Nixpkgs policy. To skip them, uncomment the `systems` line below. For a host file under `hosts/`, the minimal example is:
 
 ```nix
 {
@@ -25,7 +25,7 @@ Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` togeth
     # server = "https://romm.example.org";
     # Set the numeric ID of a regular RomM collection to narrow the remote list.
     # collectionId = 42;
-    # systems = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ];  # default
+    # systems = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ];  # example without arcade
   };
 }
 ```
@@ -35,7 +35,7 @@ Alternatively import `inputs.<your-input>.nixosModules.retrobox` from the parent
 1. On an empty library choose **ROMM**. Otherwise use **ROMM INTEGRATION → LOGIN SETTINGS**. Set the server URL and choose **START PAIR**. Use the same RomM account but pair each computer and the Wolf profile separately. Keep credentials out of Nix. A configured URL seeds new profiles; it does not replace existing tokens.
 2. Refresh the library. A regular collection ID restricts remote listing; it does not delete local files, continuously mirror a collection, or retroactively unpair installed games. Set it before the first sync. Downloads are on demand on the laptop and desktop. GB, GBC, GBA and NES also accept `.zip` and `.ZIP` as single-file games. Keep **one playable cartridge per ZIP**. RetroArch reads it directly and names the save after the ZIP, not the file inside. Leave the archive intact in RomM. Multi-ROM packs, other archive formats and multi-file RomM entries are not supported.
 3. Keep the exact same RomM ROM record and revision. Keep the downloaded filename; the displayed title comes from RomM, with disambiguation for duplicates. Initial local matching is by filename, not hash. Two installed games in the same save directory with the same filename stem (e.g. `Game.n64` and `Game.z64`) are blocked before launch or save sync. Keep only one image or give each a distinct name in RomM before downloading. Do not point this at an existing renamed game directory. No RetroDECK saves, settings, or themes are imported.
-4. Use an **in-game save**, not an emulator state. ES-DE negotiates the appropriate save slot before launch and after game exit. Exit to ES-DE and allow upload to finish before disconnecting or opening another client. Select the matching browser core and save, not an older state. A failed pre-launch sync blocks a linked game, including browser-compatible cores. Check which copy is current before retrying. A stale upload is not force-retried. Review explicit conflicts before choosing a copy. There is no global multiplayer lock across devices.
+4. Except for [arcade](#arcade-high-scores-and-game-controls), use an **in-game save**, not an emulator state. ES-DE negotiates the appropriate save slot before launch and after game exit. Exit to ES-DE and allow upload to finish before disconnecting or opening another client. Select the matching browser core and save, not an older state. A failed pre-launch sync blocks a linked game, including browser-compatible cores. Check which copy is current before retrying. A stale upload is not force-retried. Review explicit conflicts before choosing a copy. There is no global multiplayer lock across devices.
 
 If you paired with a build that hid ZIPs, relaunch with the same profile and refresh the RomM library. You don’t need to pair again or rescan the server. Keep the ZIP’s filename stable; don’t install a loose ROM with the same stem next to it.
 
@@ -61,6 +61,25 @@ These are included by default. An explicit `systems` list replaces the default; 
 
 For SNES, include `"snes"` in `systems` and allow `libretro-snes9x` in the host's existing unfree policy. The module does not relax that policy. Genesis Plus GX remains **native-only**: its browser probe truncated 8192 bytes to 2 using post-boot injection. These are tested examples, not restrictions on the size of a save. Clock/RTC sidecars and save states are outside the interoperability claim. Keep clock-dependent games out of the pilot collection.
 
+## Arcade: high scores and game controls
+
+The defaults follow [RomM 5.5.1's EmulatorJS list](https://github.com/rommapp/romm/blob/5.5.1/backend/utils/emulatorjs_cores.py#L5-L22). The first core in each row is the default. Change it for an individual game with **Edit This Game’s Metadata → Alternative Emulator** in ES-DE. Pick the same core in each client; the ES-DE choice itself is local. If you use an explicit `systems` list, add the platform keys you need. The MAME and FinalBurn packages require the host's unfree policy to allow them.
+
+| RomM platform / system key | RetroArch core choices |
+| --- | --- |
+| `arcade` | `mame2003_plus`, `mame2003`, `fbneo`, `fbalpha2012_cps1`, `fbalpha2012_cps2` |
+| `mame` | `mame2003_plus`, `mame2003` |
+| `fba` | `fbneo`, `fbalpha2012_cps1`, `fbalpha2012_cps2` |
+| `fbneo`, `neogeoaes`, `neogeomvs` | `fbneo` |
+
+Keep the **original short set name** and its intact `.zip`, one ZIP per RomM entry. Arcade ZIPs hold multiple board chips. Remote installs allow up to 1,024 entries and 512 MiB compressed or expanded, with CRC checks. Use a compatible, preferably full non-merged set. Parents, BIOS archives, samples and CHDs are not automatically resolved. The cores are packaged, not the game data. A core being listed doesn't mean a particular revision boots or supports states.
+
+- **Play:** Retrobox requests a local checkpoint every 60 seconds via RetroArch's private stdin (reserve slot 0). It also enables automatic state saving on exit and loading on launch **only for arcade**. Don't change slots while relying on checkpoints. Exit normally and let ES-DE finish syncing before changing clients.
+- **Keep scores:** A clean exit stores the resume state and data written to the core's save directory in the `retrobox-v1` RomM save. Each core gets its own folder per RomM game. Switch back to the original core to continue. The driver name and ZIP digest must match. The previous local bundle is retained. These are rolling saves, **not a permanent leaderboard**. Back up important `current.sav` files before changing ROMs or upgrading cores. No import of existing RetroDECK progress.
+- **After a crash:** See [Interrupted sessions](#interrupted-sessions) below. Checkpoints are not uploaded in the middle of a game. If RetroArch crashes but the launcher completes its checks, explicit recovery can promote a complete, newer slot-0 checkpoint. If a load isn't confirmed, RetroArch reports a state error, or the launcher itself is killed before it can finish checking, Retrobox keeps `current.sav` and blocks automatic promotion of the unverified session, even with `--recover-save`. Back up the whole game folder before inspecting `pending` or reverting to the last clean save.
+- **Controls:** Click **L3 + R3** → **Quick Menu → Controls → Port 1 Controls**, adjust the mapping, then **Manage Remap Files → Save Game Remap File**. Use a game remap, not a core remap. Desktop and Wolf exchange the logical remap on exit through `/var/lib/retrobox/controls`, keyed by platform, RomM ID and core. The dedicated bind is writable; ROMs remain read-only for Wolf. The TV session UID must match the desktop library owner ([Wolf default](https://github.com/games-on-whales/wolf/blob/v2026.12/src/moonlight-server/state/serialised_config.hpp#L17-L23) is 1000). Laptop and standalone profiles keep local remaps. Bind physical controllers separately. No remaps or pairing information are part of the save.
+- **Browser:** RomM can store [state files](https://github.com/rommapp/romm/blob/5.5.1/backend/endpoints/states.py#L116-L149), but [the web player passes their bytes straight to EmulatorJS](https://github.com/rommapp/romm/blob/5.5.1/frontend/src/views/Player/emulatorJSRuntime.ts#L279-L281). [RetroArch frames its core state](https://github.com/libretro/RetroArch/blob/v1.22.2/tasks/task_save.c#L397-L448) and Retrobox packages that with other files. Neither unwrapping it nor using the same core name guarantees a compatible native/WebAssembly build. The browser's saves and states are left alone. Use another Retrobox client or stream Wolf for continuity.
+
 ## PCSX2 and Dolphin: desktop and Wolf
 
 The trial and module now include `ps2`, `gc` and `wii`. Reuse your trial directory, refresh the RomM library and try a single GameCube disc first (no BIOS required). For PS2, [upload your BIOS to RomM once](#firmware-and-private-data) or supply a single local `.bin` under `system/ps2/`. The image formats are listed below. Do not unzip cartridge games or change their RomM records for this.
@@ -82,6 +101,7 @@ Enable the same systems on each NixOS client. `systems` **replaces** the default
 programs.retrobox.systems = [
   "gb" "gbc" "gba" "nes" "psx" "n64"
   "dreamcast" "ps2" "gc" "xbox" "wii" "psp"
+  "arcade" "mame" "fba" "fbneo" "neogeoaes" "neogeomvs"
   # Optional, with the corresponding unfree permissions:
   # "snes" "megadrive" "gamegear" "mastersystem"
 ];
@@ -101,7 +121,7 @@ Use one linked, single-file RomM entry per game. **Pair each device separately t
 | `mastersystem` | Genesis Plus GX | SMS | Per-game battery save |
 | `gamegear` | Genesis Plus GX | GG | Per-game battery save |
 
-The last three need `libretro-genesis-plus-gx` allowed by the host. A game must actually write persistent data. Games requiring multiple discs, saves shared between titles, console-bound data, clocks and save states are not covered.
+The last three need `libretro-genesis-plus-gx` allowed by the host. A game must actually write persistent data. Games requiring multiple discs, saves shared between titles, console-bound data, clocks and non-arcade save states are not covered.
 
 ### How the two save formats coexist
 

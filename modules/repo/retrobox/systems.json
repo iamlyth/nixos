@@ -1,4 +1,10 @@
 {
+  "arcade": {"title": "Arcade", "native": "retroarch", "arcade": ["mame2003_plus", "mame2003", "fbneo", "fbalpha2012_cps1", "fbalpha2012_cps2"], "extensions": ["zip"]},
+  "mame": {"title": "Arcade (MAME)", "native": "retroarch", "arcade": ["mame2003_plus", "mame2003"], "extensions": ["zip"]},
+  "fbneo": {"title": "Arcade (FinalBurn Neo)", "native": "retroarch", "arcade": ["fbneo"], "extensions": ["zip"]},
+  "fba": {"title": "Arcade (FinalBurn Alpha)", "native": "retroarch", "arcade": ["fbneo", "fbalpha2012_cps1", "fbalpha2012_cps2"], "extensions": ["zip"]},
+  "neogeoaes": {"title": "Neo Geo AES", "native": "retroarch", "arcade": ["fbneo"], "extensions": ["zip"]},
+  "neogeomvs": {"title": "Neo Geo MVS", "native": "retroarch", "arcade": ["fbneo"], "extensions": ["zip"]},
   "gb": {"title": "Game Boy", "core": "gambatte", "extensions": ["gb", "zip"]},
   "gbc": {"title": "Game Boy Color", "core": "gambatte", "extensions": ["gbc", "zip"]},
   "gba": {"title": "Game Boy Advance", "core": "mgba", "extensions": ["gba", "zip"]},

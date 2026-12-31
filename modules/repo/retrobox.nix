@@ -3,7 +3,34 @@ let
   cfg = config.programs.retrobox;
   systems = builtins.fromJSON (builtins.readFile ./retrobox/systems.json);
   selected = map (s: systems.${s}) cfg.systems;
-  cores = lib.unique (lib.catAttrs "core" selected);
+  cores = lib.unique (lib.catAttrs "core" selected ++ lib.concatLists (lib.catAttrs "arcade" selected));
+  # These are separate libretro projects. Reuse nixpkgs' unvendoring of zlib/minizip.
+  cps = {
+    fbalpha2012_cps1 = {
+      rev = "5542c1848ef81e92db311193b01dc349bc29d7cc";
+      hash = "sha256-kBT7Plpb1Dt7XzdP6aTDfIhlV9UweTXK1Zjj/6vl7gg=";
+    };
+    fbalpha2012_cps2 = {
+      rev = "e3f3ae46f120228b74d41e2b2862f1fbf1d7eb5b";
+      hash = "sha256-UUFnvbzCT9tqnD9AjB4eqczu9jMy8S6Nc18hYGx0BsE=";
+    };
+  };
+  corePackage = core:
+    if builtins.hasAttr core cps then
+      pkgs.libretro.fbalpha2012.overrideAttrs (_: {
+        pname = "libretro-${core}";
+        version = "0-unstable-2026-07-28";
+        src = pkgs.fetchFromGitHub ({ owner = "libretro"; repo = core; } // cps.${core});
+        sourceRoot = "source";
+        env.NIX_LDFLAGS = "-lz";
+
+        installPhase = ''
+          runHook preInstall
+          install -Dt "$out/lib/retroarch/cores" ${core}_libretro.so
+          runHook postInstall
+        '';
+      })
+    else pkgs.libretro.${if core == "mupen64plus_next" then "mupen64plus" else lib.replaceStrings [ "_" ] [ "-" ] core};
   native = lib.unique (lib.catAttrs "native" selected);
   nativeLauncher = pkgs.writeShellScript "retrobox-native" ''
     exec ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/native.py "$@"
@@ -16,6 +43,8 @@ let
     exec ${pkgs.retroarch}/bin/retroarch "$@"
   '';
   library = "/var/lib/retrobox/roms";
+  hasArcade = lib.any (s: s ? arcade) selected;
+  controls = "/var/lib/retrobox/controls";
   frontend = pkgs.callPackage ./retrobox/es-de.nix { };
   bundle = pkgs.runCommand "retrobox-emulators" { } ''
     mkdir -p "$out/bin" "$out/cores"
@@ -24,9 +53,7 @@ let
     ln -s ${pkgs.retroarch-joypad-autoconfig}/share/libretro/autoconfig "$out/autoconfig"
     ln -s ${pkgs.libretro-core-info}/share/retroarch/cores "$out/info"
     ${lib.concatMapStringsSep "\n" (core:
-      let
-        name = if core == "mupen64plus_next" then "mupen64plus" else lib.replaceStrings [ "_" ] [ "-" ] core;
-        drv = pkgs.libretro.${name};
+      let drv = corePackage core;
       in ''
         test -f ${drv}${drv.libretroCore}/${core}_libretro.so
         ln -s ${drv}${drv.libretroCore}/${core}_libretro.so "$out/cores/"
@@ -60,6 +87,7 @@ let
     inherit (cfg) systems server collectionId;
     host = config.networking.hostName;
     library = if cfg.wolf.enable then library else null;
+    controls = if cfg.wolf.enable && hasArcade then controls else null;
   });
   app = pkgs.writeShellScriptBin "retrobox" ''
     export PATH=${lib.makeBinPath [ bundle pkgs.coreutils pkgs.bash ]}:$PATH
@@ -103,8 +131,9 @@ in {
     };
     systems = lib.mkOption {
       type = lib.types.listOf (lib.types.enum (builtins.attrNames systems));
-      default = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ];
-      description = "Selected Retrobox systems. Extra native save adapters are opt-in. SNES and Genesis Plus GX need unfree permission.";
+      default = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ]
+        ++ builtins.attrNames (lib.filterAttrs (_: s: s ? arcade) systems);
+      description = "Selected Retrobox systems. Extra native save adapters are opt-in. Arcade, SNES and Genesis Plus GX need unfree permission.";
     };
     package = lib.mkOption {
       type = lib.types.package;
@@ -169,7 +198,7 @@ in {
       systemd.tmpfiles.rules = [
         "d /var/lib/retrobox 0755 root root -"
         "d ${library} 0755 ${cfg.wolf.libraryUser} users -"
-      ];
+      ] ++ lib.optional hasArcade "d ${controls} 0700 ${cfg.wolf.libraryUser} users -";
       systemd.services.wolf = {
         preStart = lib.mkAfter ''
           # Optional Retrobox TV hook
@@ -177,7 +206,7 @@ in {
             if ! ${register} remove; then
               echo 'Retrobox TV: existing configuration left alone; skipping registration' >&2
             elif timeout 10s docker image inspect ${image} >/dev/null 2>&1 || timeout -k 10s 5m docker pull ${image}; then
-              ${register} ${image} ${launcher} ${closure}/store-paths ${library} || echo 'Retrobox TV: registration failed' >&2
+              ${register} ${image} ${launcher} ${closure}/store-paths ${library} ${lib.optionalString hasArcade controls} || echo 'Retrobox TV: registration failed' >&2
             else
               echo 'Retrobox TV: image unavailable; skipping this app' >&2
             fi

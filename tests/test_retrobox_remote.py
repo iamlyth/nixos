@@ -126,6 +126,17 @@ class Queue(unittest.TestCase):
         with commit:
             return "done"
 
+    def test_arcade_uses_romm_platform_not_overlapping_folder(self):
+        import remote
+        self.rom.update(platform_slug="arcade", platform_fs_slug="mame", fs_name="board.zip")
+        self.rom["files"][0]["file_name"] = "board.zip"
+        self.options["systems"] = ["mame", "arcade"]
+        job = {"rom_id": 90, "file_ids": [109]}
+        self.assertEqual(remote.select(self.rom, job, self.options)[:2], ("arcade", "board.zip"))
+        self.options["systems"] = ["mame"]
+        with self.assertRaises(remote.Rejected):
+            remote.select(self.rom, job, self.options)
+
     def test_claim_by_file_id_stream_and_report(self):
         self.enqueue()
         self.poll()

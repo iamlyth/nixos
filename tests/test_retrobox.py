@@ -75,8 +75,9 @@ class Profiles(unittest.TestCase):
                     name = system.findtext("name")
                     with self.subTest(name=name, tv=tv):
                         extensions = set(system.findtext("extension").split())
-                        self.assertEqual(".zip" in extensions, name in zipped)
-                        self.assertEqual(".ZIP" in extensions, name in zipped)
+                        archive = name in zipped or "arcade" in rb.CATALOG[name]
+                        self.assertEqual(".zip" in extensions, archive)
+                        self.assertEqual(".ZIP" in extensions, archive)
                         if name in zipped:
                             self.assertIn("." + name, extensions)
                             self.assertTrue(system.findtext("command").endswith(" %ROM%"))
@@ -127,6 +128,12 @@ class Wolf(unittest.TestCase):
                 "/var/lib/test-library", "/nix/store/example-app", "/nix/store/example-script"})
             m.update(config, None)
             self.assertEqual(tomllib.loads(config.read_text()), original)
+
+    def test_arcade_remap_mount_only(self):
+        app = load("wolf").application("image", "/script", ["/app"], "/roms", "/controls")
+        host = json.loads(app["runner"]["base_create_json"])["HostConfig"]
+        self.assertEqual([m["Target"] for m in host["Mounts"] if not m["ReadOnly"]], ["/controls"])
+        self.assertTrue(all(m["BindOptions"]["NonRecursive"] for m in host["Mounts"]))
 
     def test_unmanaged_retrobox_is_never_touched(self):
         m = load("wolf")
