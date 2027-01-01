@@ -77,6 +77,7 @@ def prepare(home, roms, server, bundle, systems, tv):
         'audio_driver = "pulse"\n'
         'video_driver = "glcore"\n'
         'desktop_menu_enable = "false"\n'
+        'gamemode_enable = "false"\n'
         'save_file_compression = "false"\n'
         'sort_savefiles_by_content_enable = "true"\n'
         'sort_savefiles_enable = "false"\n'

@@ -37,6 +37,7 @@ class Profiles(unittest.TestCase):
                 self.assertFalse(cfg.findall("*[@name='RomMToken']"))
                 rc = (home / ".config/retroarch/retroarch.cfg").read_text()
                 self.assertIn(str(home / "saves"), rc)
+                self.assertIn('gamemode_enable = "false"', rc.splitlines())
                 self.assertIn('input_quit_gamepad_combo = "4"', rc)  # Start + Select in 1.22.2
             (desktop / "saves/game.srm").write_bytes(b"desktop")
             self.assertFalse((wolf / "saves/game.srm").exists())
