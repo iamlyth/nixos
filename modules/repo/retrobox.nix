@@ -131,9 +131,12 @@ in {
     };
     systems = lib.mkOption {
       type = lib.types.listOf (lib.types.enum (builtins.attrNames systems));
-      default = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" "dreamcast" ]
+      default = [
+        "gb" "gbc" "gba" "nes" "snes" "psx" "n64" "ps2" "psp" "gc" "wii"
+        "mastersystem" "megadrive" "gamegear" "dreamcast"
+      ]
         ++ builtins.attrNames (lib.filterAttrs (_: s: s ? arcade) systems);
-      description = "Selected Retrobox systems. Extra native save adapters are opt-in. Arcade, SNES and Genesis Plus GX need unfree permission.";
+      description = "Selected Retrobox systems. Xbox is opt-in. Arcade, SNES and Genesis Plus GX need unfree permission.";
     };
     package = lib.mkOption {
       type = lib.types.package;

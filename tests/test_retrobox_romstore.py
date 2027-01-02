@@ -280,6 +280,18 @@ class RomStore(unittest.TestCase):
                 self.install(invalid)
             self.assertEqual(list(self.game.parent.iterdir()), [])
 
+    def test_zip_requires_one_cartridge_for_the_selected_system(self):
+        for system, names in (("snes", ("one.sfc", "two.SMC")), ("snes", ("one.fig", "two.sfc")),
+                              ("megadrive", ("one.bin", "two.gen")), ("megadrive", ("one.smd", "two.md")),
+                              ("mastersystem", ("one.gg",)), ("gamegear", ("one.sms", "two.gg")),
+                              ("gamegear", ("nested.zip",)), ("psp", ("disc.iso",))):
+            with self.subTest(system=system, names=names):
+                data = archive(*names)
+                with self.assertRaisesRegex(ValueError, "ZIP"):
+                    self.store.install(self.library, system, "bad.zip", {"file_size_bytes": len(data)},
+                                       lambda data=data: io.BytesIO(data), lambda: None)
+                self.assertFalse((self.library / system / "bad.zip").exists())
+
     def test_oversized_zip_refused_before_transfer(self):
         self.game = self.game.with_suffix(".zip")
         with self.assertRaisesRegex(ValueError, "ZIP"):

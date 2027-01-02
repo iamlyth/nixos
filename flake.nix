@@ -270,6 +270,7 @@
                 programs.retrobox.enable = true;
                 nixpkgs.config.allowUnfreePredicate = pkg: inputs.nixpkgs-unstable.lib.elem
                   (inputs.nixpkgs-unstable.lib.getName pkg) [
+                    "libretro-snes9x" "libretro-genesis-plus-gx"
                     "libretro-mame2003-plus" "libretro-mame2003" "libretro-fbneo"
                     "libretro-fbalpha2012_cps1" "libretro-fbalpha2012_cps2"
                   ];

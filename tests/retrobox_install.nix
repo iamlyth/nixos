@@ -14,7 +14,10 @@ let
 in
 assert desktop.config.programs.retrobox.remoteInstall.enable;
 assert builtins.all (s: builtins.elem s desktop.config.programs.retrobox.systems)
-  [ "dreamcast" "naomi" "naomi2" "naomigd" "atomiswave" ];
+  [ "dreamcast" "naomi" "naomi2" "naomigd" "atomiswave"
+    "snes" "megadrive" "mastersystem" "gamegear" "psp" ];
+assert !(builtins.elem "xbox" desktop.config.programs.retrobox.systems);
+assert flake.packages.x86_64-linux.retrobox.drvPath != "";
 assert runsInstaller desktop;
 assert !runsInstaller desktopOptOut;
 assert !runsInstaller laptop;

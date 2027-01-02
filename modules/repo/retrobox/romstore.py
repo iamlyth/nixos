@@ -20,7 +20,13 @@ def _zip_limit(system):
     return 512 << 20 if "arcade" in CATALOG[system] else 64 << 20
 
 
-_PLAYABLE = {"." + ext for row in CATALOG.values() for ext in row["extensions"]}
+_PLAYABLE = {ext for row in CATALOG.values() for ext in row["extensions"]}
+# Other formats these cores can pick first inside a ZIP, even though the
+# installer doesn't accept them as standalone games.
+_CORE_EXTRAS = {
+    "snes9x": {"swc", "fig", "bs"},
+    "genesis_plus_gx": {"m3u", "mdx", "smd", "cue", "bms", "sg", "68k", "sgd"},
+}
 
 
 class _ZipReader(io.FileIO):
@@ -32,7 +38,9 @@ class _ZipReader(io.FileIO):
 
 
 def _check_zip(fd, system):
-    arcade = "arcade" in CATALOG[system]
+    entry = CATALOG[system]
+    arcade = "arcade" in entry
+    candidates = _PLAYABLE | _CORE_EXTRAS.get(entry.get("core"), set())
     try:
         with _ZipReader(fd, closefd=False) as raw, zipfile.ZipFile(raw) as archive:
             files = archive.infolist()
@@ -47,14 +55,20 @@ def _check_zip(fd, system):
                     raise zipfile.BadZipFile
                 if arcade and path.suffix.lower() in (".zip", ".7z", ".rar"):
                     raise zipfile.BadZipFile
-                if not f.is_dir() and path.suffix.lower() in _PLAYABLE:
-                    games.append(path.suffix.lower() if f.file_size else None)
+                ext = path.suffix[1:].lower()
+                if not f.is_dir() and ext in candidates:
+                    games.append(ext if f.file_size else None)
                 with archive.open(f) as member:
                     while member.read(1 << 20):  # Reading to EOF verifies CRC.
                         pass
                     if member.tell() != f.file_size:
                         raise zipfile.BadZipFile
-            playable = any(f.file_size and not f.is_dir() for f in files) if arcade else games == ["." + system]
+            if arcade:
+                playable = any(f.file_size and not f.is_dir() for f in files)
+            else:
+                extensions = entry["extensions"]
+                playable = ("zip" in extensions and len(games) == 1
+                            and games[0] in set(extensions) - {"zip"})
             if not playable or len(set(archive.namelist())) != len(files):
                 raise zipfile.BadZipFile
     except (zipfile.BadZipFile, ValueError, RuntimeError, EOFError, zlib.error, OverflowError):

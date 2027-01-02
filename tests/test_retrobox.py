@@ -66,7 +66,11 @@ class Profiles(unittest.TestCase):
 
     def test_single_cartridge_zip_listing(self):
         rb = load("runtime")
-        zipped = {"gb", "gbc", "gba", "nes"}
+        zipped = {
+            "gb": {"gb"}, "gbc": {"gbc"}, "gba": {"gba"}, "nes": {"nes"},
+            "snes": {"sfc", "smc"}, "megadrive": {"md", "gen", "bin"},
+            "mastersystem": {"sms"}, "gamegear": {"gg"},
+        }
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
             for tv in (False, True):
@@ -80,7 +84,9 @@ class Profiles(unittest.TestCase):
                         self.assertEqual(".zip" in extensions, archive)
                         self.assertEqual(".ZIP" in extensions, archive)
                         if name in zipped:
-                            self.assertIn("." + name, extensions)
+                            for ext in zipped[name]:
+                                self.assertIn("." + ext, extensions)
+                                self.assertIn("." + ext.upper(), extensions)
                             self.assertTrue(system.findtext("command").endswith(" %ROM%"))
 
     def test_runner_profile_environment_and_session_lock(self):

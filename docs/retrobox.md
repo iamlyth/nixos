@@ -14,7 +14,7 @@ This builds ES-DE from source the first time. It does not enable a service, chan
 
 ## Enable on one computer
 
-Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` together. The default arcade cores require permission for unfree MAME and FinalBurn packages in the host's Nixpkgs policy. To skip them, uncomment the `systems` line below. For a host file under `hosts/`, the minimal example is:
+Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` together. The defaults require permission for `libretro-snes9x`, `libretro-genesis-plus-gx` and the unfree MAME and FinalBurn packages in the host's Nixpkgs policy. To skip them, uncomment the `systems` line below. For a host file under `hosts/`, the minimal example is:
 
 ```nix
 {
@@ -25,7 +25,7 @@ Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` togeth
     # server = "https://romm.example.org";
     # Set the numeric ID of a regular RomM collection to narrow the remote list.
     # collectionId = 42;
-    # systems = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ];  # example without arcade
+    # systems = [ "gb" "gbc" "gba" "nes" "psx" "n64" "ps2" "gc" "wii" ];  # example without unfree cores
   };
 }
 ```
@@ -33,7 +33,7 @@ Copy `modules/repo/retrobox.nix` and its sibling `modules/repo/retrobox/` togeth
 Alternatively import `inputs.<your-input>.nixosModules.retrobox` from the parent flake. In a Git-backed flake, track the module **and its sibling directory**. Use the same nixpkgs revision and system selection on all clients. The tested unstable revision is `dc6ea0273c338051f4e9a3cbfc6f6525e1a04aa0`. Build the launcher alone before a switch: `nix build .#nixosConfigurations.<host>.config.programs.retrobox.package`. This does not activate a system. The app is `retrobox` or **Retrobox** in the application menu.
 
 1. On an empty library choose **ROMM**. Otherwise use **ROMM INTEGRATION → LOGIN SETTINGS**. Set the server URL and choose **START PAIR**. Use the same RomM account but pair each computer and the Wolf profile separately. Keep credentials out of Nix. A configured URL seeds new profiles; it does not replace existing tokens.
-2. Refresh the library. A regular collection ID restricts remote listing; it does not delete local files, continuously mirror a collection, or retroactively unpair installed games. Set it before the first sync. Downloads are on demand on the laptop and desktop. GB, GBC, GBA and NES also accept `.zip` and `.ZIP` as single-file games. Keep **one playable cartridge per ZIP**. RetroArch reads it directly and names the save after the ZIP, not the file inside. Leave the archive intact in RomM. Multi-ROM packs, other archive formats and multi-file RomM entries are not supported.
+2. Refresh the library. A regular collection ID restricts remote listing; it does not delete local files, continuously mirror a collection, or retroactively unpair installed games. Set it before the first sync. Downloads are on demand on the laptop and desktop. GB, GBC, GBA, NES, SNES, Genesis / Mega Drive, Master System and Game Gear also accept `.zip` and `.ZIP` as single-file games. Keep **one playable cartridge per ZIP**. RetroArch reads it directly and names the save after the ZIP, not the file inside. Leave the archive intact in RomM. Multi-ROM packs, other archive formats and multi-file RomM entries are not supported.
 3. Keep the exact same RomM ROM record and revision. Keep the downloaded filename; the displayed title comes from RomM, with disambiguation for duplicates. Initial local matching is by filename, not hash. Two installed games in the same save directory with the same filename stem (e.g. `Game.n64` and `Game.z64`) are blocked before launch or save sync. Keep only one image or give each a distinct name in RomM before downloading. Do not point this at an existing renamed game directory. No RetroDECK saves, settings, or themes are imported.
 4. Except for [arcade](#arcade-high-scores-and-game-controls), use an **in-game save**, not an emulator state. ES-DE negotiates the appropriate save slot before launch and after game exit. Exit to ES-DE and allow upload to finish before disconnecting or opening another client. Select the matching browser core and save, not an older state. A failed pre-launch sync blocks a linked game, including browser-compatible cores. Check which copy is current before retrying. A stale upload is not force-retried. Review explicit conflicts before choosing a copy. There is no global multiplayer lock across devices.
 
@@ -57,9 +57,9 @@ These are included by default. An explicit `systems` list replaces the default; 
 | NES | `fceumm` | `.nes` | 8192 |
 | PlayStation | `pcsx_rearmed` | `.chd` (single disc) | 131072 |
 | Nintendo 64 | `mupen64plus_next` | `.z64`, `.n64`, `.v64` | 296960 |
-| SNES (opt-in) | `snes9x` | `.sfc`, `.smc` | 8192 |
+| SNES | `snes9x` | `.sfc`, `.smc` | 8192 |
 
-For SNES, include `"snes"` in `systems` and allow `libretro-snes9x` in the host's existing unfree policy. The module does not relax that policy. Genesis Plus GX remains **native-only**: its browser probe truncated 8192 bytes to 2 using post-boot injection. These are tested examples, not restrictions on the size of a save. Clock/RTC sidecars and save states are outside the interoperability claim. Keep clock-dependent games out of the pilot collection.
+SNES uses the ordinary browser-compatible save slot. Genesis Plus GX (Genesis, Master System and Game Gear) remains **native-only**: its browser probe truncated 8192 bytes to 2 using post-boot injection. These are tested examples, not restrictions on the size of a save. Clock/RTC sidecars and save states are outside the interoperability claim. Keep clock-dependent games out of the pilot collection.
 
 ## Arcade: high scores and game controls
 
@@ -106,7 +106,7 @@ Positions refer to **what SDL receives**, not printed labels. Moonlight can swap
 
 ## Native save cloud
 
-Enable the same systems on each NixOS client. `systems` **replaces** the default. For the defaults plus Xbox and PSP:
+Enable the same systems on each NixOS client. `systems` **replaces** the default. SNES, Genesis / Mega Drive, Master System, Game Gear and PSP are enabled by default. For the defaults plus experimental Xbox:
 
 ```nix
 programs.retrobox.systems = [
@@ -114,8 +114,7 @@ programs.retrobox.systems = [
   "dreamcast" "ps2" "gc" "xbox" "wii" "psp"
   "arcade" "mame" "fba" "fbneo" "neogeoaes" "neogeomvs"
   "naomi" "naomigd" "naomi2" "atomiswave"
-  # Optional, with the corresponding unfree permissions:
-  # "snes" "megadrive" "gamegear" "mastersystem"
+  "snes" "megadrive" "gamegear" "mastersystem"
 ];
 ```
 
@@ -197,6 +196,8 @@ accepts one flat supported file or a [NAOMI ZIP + CHD pair](#flycast-dreamcast-a
 Use a lower- or uppercase extension (`.iso` or `.ISO`, not `.Iso`). Ambiguous filenames
 are rejected to keep saves attached to the right game. Cartridge ZIPs stay intact;
 use one playable ROM, at most 64 entries and at most 64 MiB compressed or expanded.
+For SNES use `.sfc` or `.smc` inside the ZIP; for Genesis use `.md`, `.gen` or `.bin`;
+for Master System use `.sms` and for Game Gear use `.gg`. Keep PSP games as `.iso` or `.cso`.
 Each file streams into an unnamed temporary file on the library filesystem
 (Linux `O_TMPFILE` support required). Only after both GD-ROM files verify does the
 worker link them in a private directory and publish it with `RENAME_NOREPLACE`.
@@ -215,6 +216,7 @@ capability; a disconnected server may retain an offline entry.
 
 - Built the default launcher plus two-system (PSX/N64) and seven-system desktop launchers and the seven-system TV launcher against pinned nixpkgs in a disposable store. ES-DE 3.5.0 (r52) opened original PSX and N64 test programs in both standalone and `--wolf` modes under Xvfb. Each loaded a browser-written save, changed the expected byte, wrote to its own profile and returned to ES-DE. TV test used a read-only library, not a live stream.
 - Original test programs incremented a counter in patterned save data. Nix RetroArch 1.22.2 → Chromium EmulatorJS 4.2.3 → Nix RetroArch produced 3 → 4 → 5 on all seven systems; all other bytes were identical. This exercised the [browser load/restart sequence](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/frontend/src/app/_rom/_ejs/emulatorJSRuntime.ts#L256-L279), **not** a signed-in server. Core filters are based on [RomM's negotiation API](https://github.com/rommapp/romm/blob/316370a6903b519da36b6969edd6c7ab1bce568a/backend/endpoints/sync/__init__.py#L265-L299).
+- Tested single-cartridge ZIPs (SFC, SMC, MD, GEN, BIN, SMS, GG) and PSP ISO/CSO with original test programs under Xvfb. The pinned RetroArch cores wrote saves in a desktop profile and continued them in a separate Wolf profile after a local copy of the `.srm` or `current.sav`. This checks save compatibility, not a live RomM transfer or Moonlight session.
 - Built the expanded desktop and TV packages with all 16 systems, the defaults, and a 12-system configuration without unfree packages. An original Genesis SRAM probe ran through the packaged ES-DE and RetroArch on the desktop and again under `--wolf` with read-only ROMs. A direct transfer of `current.sav` between isolated profiles preserved all 8,192 SRAM bytes except for the one deliberate counter increment. This bypassed the network; it is **not** evidence of Genesis browser support. The provider was tested with the pinned ES-DE filesystem and hashing code. RomM's comparison routines were checked offline, not against a live database.
 - The rebuilt ES-DE 3.5.0 (r52) passed both HTTP handoffs below. The default desktop launcher (NES raw save) and expanded launcher (Genesis native bundle) each uploaded, played, and uploaded again; a separate Wolf profile downloaded, acknowledged, played and uploaded. Only the expected game counter byte changed in each 8,192-byte payload. These were isolated local runs, not a live Moonlight session or an authenticated RomM server test.
 - `tests/retrobox_contract.py` is a **separate integration harness**, not part of unit discovery. It uses an in-memory HTTP test double on isolated loopback, not a RomM database. It drives the packaged ES-DE and RetroArch with Xvfb/XTest; `ok` checks multipart upload, launch and exit, then another device’s negotiation, download, acknowledgment and upload. `raw-ok` checks the same path for NES with a raw `.srm`. Negative modes: `unpaired`, `no-device`, `invalid-id`, `collision`, `raw-reused`, `malformed`, `bad-ack`, `wrong-ack`, `raw-zip`, `corrupt`, `stale`, `conflict`. Run only in a fresh disposable network/mount namespace with `RETROBOX_TEST_SANDBOX=1`, empty `/build`, private `/tmp`, working software GL, and no host display or credentials. Use `python3 tests/retrobox_contract.py --make-cart /path/to/probe.md` to create the original test cartridge; bind it read-only at the documented location in the script. Use the all-systems builds for both clients (the default launcher also works for the raw desktop case); `DESKTOP_BUNDLE` is the `bundle` in the launcher’s generated JSON. Never point this harness at your real library.

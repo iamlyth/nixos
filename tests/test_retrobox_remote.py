@@ -217,6 +217,33 @@ class Queue(unittest.TestCase):
             self.assertEqual(self.reports.pop()["status"], "done")
             self.assertEqual((self.library / system / name).read_bytes(), self.data)
 
+    def test_cartridge_archives_and_psp_images(self):
+        import romstore
+        self.store.side_effect = romstore.install
+        self.options["systems"] = ["snes", "megadrive", "mastersystem", "gamegear", "psp"]
+        for system, slug, formats in (("snes", "snes", ("sfc", "SMC")),
+                                      ("megadrive", "genesis-slash-megadrive", ("md", "GEN", "bin")),
+                                      ("mastersystem", "sms", ("sms",)), ("gamegear", "gg", ("GG",)),
+                                      ("psp", "psp", ("iso", "CSO"))):
+            for ext in formats:
+                with self.subTest(slug=slug, ext=ext):
+                    name = f"Game-{ext}.{ext}"
+                    self.data = b"demo-disc"
+                    if system != "psp":
+                        buffer = io.BytesIO()
+                        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+                            archive.writestr("notes.txt", b"notes")
+                            archive.writestr("folder/" + name, b"demo-cart")
+                        self.data = buffer.getvalue()
+                        name = ext + (".ZIP" if ext.isupper() else ".zip")
+                    self.rom.update(platform_slug=slug, platform_fs_slug=slug, fs_name=name)
+                    self.rom["files"][0].update(file_name=name, file_size_bytes=len(self.data))
+                    self.content = f"/api/roms/109/files/content/{name}"
+                    self.enqueue()
+                    self.poll()
+                    self.assertEqual(self.reports.pop()["status"], "done")
+                    self.assertEqual((self.library / system / name).read_bytes(), self.data)
+
     def test_ciso_downloads_for_gamecube_and_wii(self):
         import romstore
         self.store.side_effect = romstore.install
