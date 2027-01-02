@@ -64,6 +64,30 @@ class Profiles(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rb.prepare(*args[:4], ["not-a-system"], False)
 
+    def test_only_psp_requests_glx(self):
+        from unittest.mock import patch
+        rb, native = load("runtime"), load("native")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for tv in (False, True):
+                home = root / ("tv" if tv else "desktop")
+                rb.prepare(home, root / "roms", "", "/app", ["psp", "megadrive"], tv)
+                base = (home / ".config/retroarch/retroarch.cfg").read_text()
+                self.assertIn('video_driver = "glcore"', base.splitlines())
+                self.assertNotIn("video_context_driver", base)
+                for system, ext in (("psp", "iso"), ("megadrive", "md")):
+                    rom = root / "roms" / system / f"game.{ext}"
+                    rom.touch()
+                    with self.subTest(tv=tv, system=system), patch.object(native.subprocess, "run") as launch:
+                        launch.return_value.returncode = 0
+                        native.run(home, Path("/app"), system, "1", rom)
+                        args = launch.call_args.args[0]
+                        overrides = Path(args[args.index("--appendconfig") + 1]).read_text()
+                        if system == "psp":
+                            self.assertIn('video_context_driver = "x"', overrides.splitlines())
+                        else:
+                            self.assertNotIn("video_context_driver", overrides)
+
     def test_single_cartridge_zip_listing(self):
         rb = load("runtime")
         zipped = {

@@ -242,6 +242,8 @@ def launch_core(bundle, core, rom, work, view):
     settings = {"sort_savefiles_enable": "false", "sort_savefiles_by_content_enable": "false",
                 "savefiles_in_content_dir": "false"}
     if core == "ppsspp":
+        # This core's GLEW initialization needs GLX (XWayland on Wayland).
+        settings["video_context_driver"] = "x"
         # Only the game's data belongs in the bundle, not SYSTEM, cheats, etc.
         save_dir = work / "stick"
         target = save_dir / "PSP/SAVEDATA"

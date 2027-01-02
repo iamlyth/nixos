@@ -134,6 +134,8 @@ Use one linked, single-file RomM entry per game for the systems in the table. **
 
 The last three need `libretro-genesis-plus-gx` allowed by the host. A game must actually write persistent data. Games requiring multiple discs, saves shared between titles, console-bound data, clocks and non-arcade save states are not covered.
 
+**PSP on Wayland:** Retrobox uses XWayland for PSP games on both desktop and Wolf. The bundled PPSSPP core needs GLX to initialize OpenGL. Wolf already enables XWayland. Other cores keep RetroArch's automatic context selection.
+
 ### How the two save formats coexist
 
 - **Browser-compatible systems** use the ordinary `autosave` slot and matching core. Each paired `.srm` is bound to its RomM game by a sibling `.srm.rommid`. An existing unmarked save or a different ID blocks the launch even if the old ROM was removed. Back up the save and marker outside the profile and inspect their origin; do not relabel them to bypass the check. A downloaded replacement cannot be a ZIP or shorter than the current save. The prior raw file is copied to `.srm.previous` before replacement. Use EmulatorJS only for the tested combinations above. A browser listing a system does not establish save compatibility.
