@@ -32,10 +32,11 @@ let
       })
     else pkgs.libretro.${if core == "mupen64plus_next" then "mupen64plus" else lib.replaceStrings [ "_" ] [ "-" ] core};
   native = lib.unique (lib.catAttrs "native" selected);
+  savePython = pkgs.python3.withPackages (_: [ (pkgs.callPackage ./retrobox/sigil.nix { }) ]);
   nativeLauncher = pkgs.writeShellScript "retrobox-native" ''
-    exec ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/native.py "$@"
+    exec ${savePython}/bin/python3 -I -B ${./retrobox}/native.py "$@"
   '';
-  # Retain the RetroArch command and core path ES-DE uses to identify saves.
+  # Run the PSX firmware preflight for -L launches without altering the game arguments.
   retroarch = pkgs.writeShellScript "retrobox-retroarch" ''
     if [[ "$1" == -L && "$2" == */pcsx_rearmed_libretro.so ]]; then
       ${pkgs.python3}/bin/python3 -I -B ${./retrobox}/firmware.py psx || exit "$?"
@@ -58,9 +59,7 @@ let
         test -f ${drv}${drv.libretroCore}/${core}_libretro.so
         ln -s ${drv}${drv.libretroCore}/${core}_libretro.so "$out/cores/"
       '') cores}
-    ${lib.optionalString (native != [ ]) ''
-      ln -s ${nativeLauncher} "$out/bin/retrobox-native"
-    ''}
+    ln -s ${nativeLauncher} "$out/bin/retrobox-native"
     ${lib.optionalString (lib.any (name: lib.elem name native) [ "pcsx2-qt" "dolphin-emu" ]) ''
       mkdir -p "$out/lib"
       ln -s ${pkgs.sdl3.lib}/lib/libSDL3.so.0 "$out/lib/libSDL3.so.0"

@@ -272,7 +272,7 @@
  #include "RomM/SaveSync/RomMSaveSyncManager.h"
  
  #include "FileData.h"
-@@ -48,7 +49,7 @@
+@@ -48,10 +49,10 @@ int RomMSaveSyncManager::getSyncedRomId(FileData* game) const
      FileData* source {game->getSourceFileData()};
      if (source->metadata.get("rommremote") == "true")
          return 0;
@@ -280,7 +280,50 @@
 +    const int romId {Retrobox::romId(source->metadata.get("rommid"))};
      if (romId <= 0)
          return 0;
-     if (!RomMSaveProvider::isSupported(source))
+-    if (!RomMSaveProvider::isSupported(source))
++    if (!Retrobox::snapshots(source->getSystemName()) && !RomMSaveProvider::isSupported(source))
+         return 0;
+     return romId;
+ }
+@@ -59,7 +60,9 @@ int RomMSaveSyncManager::getSyncedRomId(FileData* game) const
+ int RomMSaveSyncManager::requestGameSync(FileData* game, bool reportResult)
+ {
+     const int romId {getSyncedRomId(game)};
+-    if (romId == 0)
++    // The game process owns both snapshot transfers. Never enqueue the old
++    // provider, including at download time and when opened from a collection.
++    if (romId == 0 || Retrobox::snapshots(game->getSourceFileData()->getSystemName()))
+         return 0;
+     const auto queued = std::find_if(mQueue.begin(), mQueue.end(), [romId](const QueuedSync& sync) {
+         return sync.romId == romId;
+@@ -72,7 +75,26 @@ int RomMSaveSyncManager::requestGameSync(FileData* game, bool reportResult)
+     return romId;
+ }
+ 
+-void RomMSaveSyncManager::onGameEnded(FileData* game) { requestGameSync(game, true); }
++void RomMSaveSyncManager::onGameEnded(FileData* game)
++{
++    if (!game || !Retrobox::snapshots(game->getSourceFileData()->getSystemName())) {
++        requestGameSync(game, true);
++        return;
++    }
++    const char* home = std::getenv("HOME");
++    if (!home || !getSyncedRomId(game)) return;
++    std::string result;
++    std::ifstream in(std::filesystem::path(home) / ".snapshot-status");
++    std::getline(in, result);
++    if (result == "ok")
++        Window::getInstance()->queueInfoPopup(_("IN-GAME SAVE SYNC COMPLETE"), 2500);
++    else if (result == "conflict")
++        Window::getInstance()->queueInfoPopup(_("SAVE CONFLICT. BOTH COPIES KEPT. CHECK RETROBOX SAVES."), 8000);
++    else if (result == "upload")
++        Window::getInstance()->queueInfoPopup(_("SAVE NOT SYNCED. RETRY ON THIS DEVICE BEFORE SWITCHING."), 8000);
++    else if (result != "empty")
++        Window::getInstance()->queueInfoPopup(_("RETROBOX LAUNCH OR SAVE SYNC FAILED. CHECK THE LOG."), 8000);
++}
+ 
+ void RomMSaveSyncManager::update()
+ {
 --- a/es-app/src/FileData.cpp
 +++ b/es-app/src/FileData.cpp
 @@ -8,6 +8,7 @@
@@ -334,7 +377,7 @@
 +    const auto& metadataId = source->metadata.get("rommid");
 +    const int id = Retrobox::romId(metadataId);
 +    const bool native = Retrobox::isNative(source->getSystemName());
-+    if (native || (!metadataId.empty() && metadataId != "0")) {
++    if (native || Retrobox::snapshots(source->getSystemName()) || (!metadataId.empty() && metadataId != "0")) {
 +        if (!id || !RomMSaveSyncManager::getInstance()->getSyncedRomId(source)) {
 +            reject(_("PAIR ROMM AND LINK THIS GAME BEFORE PLAYING."));
 +            return;

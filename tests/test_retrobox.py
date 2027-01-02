@@ -58,11 +58,21 @@ class Profiles(unittest.TestCase):
             self.assertIsNotNone(custom.find("loadExclusive"))
             games = custom.findall("systemList/system")
             self.assertEqual([g.findtext("name") for g in games], ["gb", "gbc", "gba"])
-            for game, core in zip(games, ["gambatte", "gambatte", "mgba"], strict=True):
+            for game in games:
                 self.assertEqual(len(game.findall("command")), 1)
-                self.assertEqual(game.findtext("command"), f"%EMULATOR_RETROARCH% -L /app/cores/{core}_libretro.so %ROM%")
+                key = game.findtext("name")
+                self.assertEqual(game.findtext("command"), f"/app/bin/retrobox-native {key} %RETROBOXID% %ROM%")
             with self.assertRaises(ValueError):
                 rb.prepare(*args[:4], ["not-a-system"], False)
+
+    def test_single_sync_owner(self):
+        rb = load("runtime")
+        systems = list(rb.CATALOG)
+        self.assertEqual(set(rb.snapshot_systems(systems)), {
+            "ps2", "gc", "wii", "psp", "dreamcast", "megadrive", "gamegear", "mastersystem",
+            "gb", "gbc", "gba", "nes", "snes", "psx", "n64", "xbox",
+        })
+        self.assertEqual(rb.snapshot_systems(["naomi", "psp", "fbneo"]), ["psp"])
 
     def test_only_psp_requests_glx(self):
         from unittest.mock import patch
@@ -190,9 +200,9 @@ class SystemScope(unittest.TestCase):
                 self.assertEqual(systems["psx"].findtext("extension").split(), [".chd", ".CHD"])
                 self.assertEqual(set(systems["n64"].findtext("extension").split()),
                                  {".n64", ".N64", ".v64", ".V64", ".z64", ".Z64"})
-                for key, core in (("n64", "mupen64plus_next"), ("psx", "pcsx_rearmed")):
+                for key in ("n64", "psx"):
                     self.assertEqual(systems[key].findtext("command"),
-                                     f"%EMULATOR_RETROARCH% -L /app/cores/{core}_libretro.so %ROM%")
+                                     f"/app/bin/retrobox-native {key} %RETROBOXID% %ROM%")
                     self.assertEqual(systems[key].findtext("path"), "%ROMPATH%/" + key)
                 cfg = home / ".config/retroarch"
                 options = cfg / "retrobox-core-options.cfg"

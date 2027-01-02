@@ -1,4 +1,4 @@
-"""Local half of the Retrobox provider. Only the sealed file is portable."""
+"""Private, per-game save transactions and emulator launch for Retrobox."""
 import contextlib
 import fcntl
 import hashlib
@@ -32,9 +32,20 @@ def checked(name):
     return name
 
 
+def save_stat(path, *, directory=False):
+    # Path.exists() can suppress I/O errors. Only ENOENT means no save.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
+        raise ValueError(f"Unsafe save path: {path}")
+    return info
+
+
 def restore(root, dest):
     current = root / "current.sav"
-    if not current.exists() and not current.is_symlink():
+    if not save_stat(current):
         return None
     return read_bundle(root, current, dest)
 
@@ -57,9 +68,10 @@ def check_sizes(sizes, previous=None, system=None):
 
 def read_bundle(root, current, dest=None, sizes=None):
     # Same decoder for ES-DE's preflight checks (no extraction) and actual play.
-    size = current.stat().st_size
+    info = current.lstat()
+    size = info.st_size
     header = prefix(root)
-    if current.is_symlink() or not current.is_file() or not len(header) + 32 < size <= LIMIT:
+    if not stat.S_ISREG(info.st_mode) or not len(header) + 32 < size <= LIMIT:
         raise ValueError("Invalid save size or type")
     with current.open("rb") as src:
         digest = hashlib.sha256()
@@ -146,7 +158,7 @@ def pack(root, view, out, previous=None):
             else:
                 raise ValueError("Unsafe file in game saves")
 
-    if view.is_symlink() or not view.is_dir():
+    if not stat.S_ISDIR(view.lstat().st_mode):
         raise ValueError("Missing or redirected save directory")
     walk(view)
     if files:
@@ -181,7 +193,10 @@ def seal(root, before, failed=False):
                 os.fsync(out.fileno())
                 if root.parent.name == "xbox" or "arcade" in CATALOG.get(root.parent.name, {}):
                     read_bundle(root, temp)
-                if current.exists():
+                if bool(save_stat(current)) != (before is not None):
+                    raise ValueError("Local save changed while playing")
+                if before is not None:
+                    save_stat(root / "previous.sav")
                     with tempfile.TemporaryDirectory(dir=root) as scratch:
                         backup = Path(scratch) / "previous"
                         os.link(current, backup)
@@ -197,46 +212,58 @@ def seal(root, before, failed=False):
 def recover(root):
     """Explicit, offline recovery only. Never automatically promote crash debris."""
     prefix(root)
-    if not (root / "pending").is_dir() or (root / "local/xbox.raw").exists():
+    if not save_stat(root / "pending", directory=True) or save_stat(root / "local/xbox.raw"):
         raise ValueError("No recoverable directory, or an unfinished Xbox disk needs inspection")
     with (root / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = root / "current.sav"
-        before = read_bundle(root, current) if current.exists() else None
+        before = read_bundle(root, current) if save_stat(current) else None
         if "arcade" in CATALOG.get(root.parent.name, {}):
             import arcade
+            if save_stat(root / "pending" / arcade.STATE_ERROR):
+                raise ValueError(f"Refusing recovery after a RetroArch state error; inspect {root / 'pending'}")
             arcade.recover_states(root / "pending", CATALOG[root.parent.name]["arcade"])
         seal(root, before)
 
 
 @contextlib.contextmanager
-def session(root, *, preflight=None):
+def session(root, *, preflight=None, sync=None):
     prefix(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (root / "lock").open("a") as lock:
+    # Pin the inode without changing the content path, stem or extension seen by the emulator.
+    with (root / "lock").open("a") as lock, (sync.guard.open() if sync is not None else contextlib.nullcontext()):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pending = root / "pending"
-        if pending.exists() or pending.is_symlink() or (root / "local/xbox.raw").exists():
+        if save_stat(pending, directory=True) or save_stat(root / "local/xbox.raw"):
             raise ValueError(f"Interrupted save; inspect {pending} before playing")
         # Keep the lock, but never create recovery state while waiting on firmware.
         if preflight is not None:
             preflight()
+        if sync is not None:
+            sync.begin()
         with tempfile.TemporaryDirectory(dir=root) as temp:
             before = restore(root, Path(temp))
             os.rename(temp, pending)
         try:
+            if sync is not None:
+                sync.guard.check()
             yield pending
         except BaseException:
             if "arcade" in CATALOG.get(root.parent.name, {}):
                 import arcade
-                if (pending / arcade.STATE_ERROR).exists():
+                if save_stat(pending / arcade.STATE_ERROR):
                     raise
             seal(root, before, failed=True)
             raise
+        # Never seal another game's progress: even a later retry must see pending.
+        if sync is not None:
+            sync.guard.check()
         seal(root, before)
+        if sync is not None:
+            sync.finish()
 
 
-def launch_core(bundle, core, rom, work, view):
+def launch_core(bundle, core, rom, work, view, *, guard=None):
     save_dir = view
     overrides = work / "retroarch.cfg"
     settings = {"sort_savefiles_enable": "false", "sort_savefiles_by_content_enable": "false",
@@ -258,13 +285,16 @@ def launch_core(bundle, core, rom, work, view):
         settings["system_directory"] = assets.parent
     settings["savefile_directory"] = save_dir
     overrides.write_text("".join(f'{key} = "{val}"\n' for key, val in settings.items()))
-    return subprocess.run([bundle / "bin/retroarch", "--appendconfig", overrides,
-                           "-L", bundle / "cores" / f"{core}_libretro.so", rom], cwd=work, check=False).returncode
+    # -L first also selects the PSX firmware preflight in the Nix wrapper.
+    if guard is not None:
+        guard.check()
+    return subprocess.run([bundle / "bin/retroarch", "-L", bundle / "cores" / f"{core}_libretro.so",
+                           "--appendconfig", overrides, rom], cwd=work, check=False).returncode
 
 
-def run(profile, bundle, system, game, rom, core=None):
+def run(profile, bundle, system, game, rom, core=None, *, online=False):
     entry = CATALOG.get(system, {})
-    if ("native" not in entry or not re.fullmatch("[1-9][0-9]*", game)
+    if (not entry or not re.fullmatch("[1-9][0-9]*", game)
             or not rom.is_file() or rom.suffix[1:].lower() not in entry["extensions"]):
         raise ValueError("Expected a supported game linked to a RomM ID")
     if core not in entry.get("arcade", [None]):
@@ -272,9 +302,28 @@ def run(profile, bundle, system, game, rom, core=None):
     root = profile / "native" / system / game
     work = root / "local"
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
-    exe = bundle / "bin" / entry["native"]
+    emulator = entry.get("native", "retroarch")
+    exe = bundle / "bin" / emulator
+    guard = sync = None
+    if online and core is None:
+        import portable
+        import snapshots
+        guard = snapshots.RomGuard(rom)
+        if system == "xbox":
+            import xboxcodec
+            codec = xboxcodec.Codec(profile, rom)
+            standard = None
+        else:
+            import savecodec
+            standard = codec = savecodec.Codec(system, rom)
+        guard.check()
+        client = snapshots.Client(profile, system, int(game), rom, codec.core, guard=guard)
+        if standard is not None:
+            standard.bind_server_name(client.file_name)
+            client.normalize = standard.normalize
+        sync = portable.Sync(root, rom, codec, client)
     pads = []
-    if entry["native"] in ("pcsx2-qt", "dolphin-emu"):
+    if emulator in ("pcsx2-qt", "dolphin-emu"):
         import gamepads
         pads = gamepads.detect(bundle)
         if not pads and os.environ.get("RETROBOX_CLIENT") == "Wolf":
@@ -288,15 +337,15 @@ def run(profile, bundle, system, game, rom, core=None):
             fetch = firmware.optional if system == "dreamcast" else firmware.ensure
             fetch(profile, system)
 
-    with session(root, preflight=prepare_firmware) as view:
+    with session(root, preflight=prepare_firmware, sync=sync) as view:
         if system == "xbox":
             import xbox
             status = xbox.run(exe, rom, profile, work, view)
         elif core is not None:
             import arcade
             status = arcade.launch(bundle, core, rom, work, view)
-        elif entry["native"] == "retroarch":
-            status = launch_core(bundle, entry["core"], rom, work, view)
+        elif emulator == "retroarch":
+            status = launch_core(bundle, entry["core"], rom, work, view, guard=guard)
         else:
             import discs
             status = discs.run(system, exe, rom, profile, work, view, pads=pads)
@@ -314,7 +363,7 @@ if __name__ == "__main__":
             sizes = {}
             read_bundle(identity, incoming, sizes=sizes)
             current = incoming.with_name("current.sav")
-            if incoming.name == "incoming.tmp" and current.exists():
+            if incoming.name == "incoming.tmp" and save_stat(current):
                 existing = {}
                 read_bundle(identity, current, sizes=existing)
                 check_sizes(sizes, existing, identity.parent.name)
@@ -324,7 +373,8 @@ if __name__ == "__main__":
     if len(sys.argv) not in (4, 5):
         sys.exit("Use ES-DE to launch a Retrobox game")
     try:
+        (Path.home() / ".snapshot-status").unlink(missing_ok=True)
         run(Path.home(), Path(os.environ["RETROBOX_BUNDLE"]), sys.argv[1], sys.argv[2],
-            Path(sys.argv[3]).absolute(), *sys.argv[4:])
+            Path(sys.argv[3]).absolute(), *sys.argv[4:], online=True)
     except (ValueError, OSError, RuntimeError) as error:
         sys.exit(f"Retrobox: {error}")

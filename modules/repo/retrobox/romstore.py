@@ -37,40 +37,46 @@ class _ZipReader(io.FileIO):
         return super().read(size)
 
 
-def _check_zip(fd, system):
+def _check_zip(fd, system, *, cartridge=None):
+    """Validate the entire ZIP, optionally copying the one game to a private stream."""
     entry = CATALOG[system]
     arcade = "arcade" in entry
     candidates = _PLAYABLE | _CORE_EXTRAS.get(entry.get("core"), set())
     try:
+        if os.fstat(fd).st_size > _zip_limit(system):
+            raise zipfile.BadZipFile
         with _ZipReader(fd, closefd=False) as raw, zipfile.ZipFile(raw) as archive:
             files = archive.infolist()
             if len(files) > (1024 if arcade else 64) or sum(f.file_size for f in files) > _zip_limit(system):
                 raise zipfile.BadZipFile
-            games = []
+            game = None
             for f in files:
                 path = Path(f.filename)
                 if (f.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or f.filename != f.orig_filename
                         or path.is_absolute() or ".." in path.parts or "\\" in f.filename
                         or stat.S_ISLNK(f.external_attr >> 16)):
                     raise zipfile.BadZipFile
                 if arcade and path.suffix.lower() in (".zip", ".7z", ".rar"):
                     raise zipfile.BadZipFile
                 ext = path.suffix[1:].lower()
-                if not f.is_dir() and ext in candidates:
-                    games.append(ext if f.file_size else None)
+                if not arcade and not f.is_dir() and ext in candidates:
+                    if game is not None or not f.file_size or ext == "zip" or ext not in entry["extensions"]:
+                        raise zipfile.BadZipFile
+                    game = f
                 with archive.open(f) as member:
-                    while member.read(1 << 20):  # Reading to EOF verifies CRC.
-                        pass
+                    while chunk := member.read(1 << 20):  # Reading to EOF verifies CRC.
+                        if cartridge is not None and f is game:
+                            cartridge.write(chunk)
                     if member.tell() != f.file_size:
                         raise zipfile.BadZipFile
             if arcade:
                 playable = any(f.file_size and not f.is_dir() for f in files)
             else:
-                extensions = entry["extensions"]
-                playable = ("zip" in extensions and len(games) == 1
-                            and games[0] in set(extensions) - {"zip"})
+                playable = "zip" in entry["extensions"] and game is not None
             if not playable or len(set(archive.namelist())) != len(files):
                 raise zipfile.BadZipFile
+            return game.filename if game is not None else None
     except (zipfile.BadZipFile, ValueError, RuntimeError, EOFError, zlib.error, OverflowError):
         if arcade:
             raise ValueError("Invalid arcade ZIP; expected an intact chip set") from None

@@ -16,12 +16,15 @@ inline int romId(const std::string& text) {
     return parsed.ec == std::errc() && parsed.ptr == end && id > 0 ? id : 0;
 }
 
-inline bool isNative(const std::string& name) {
-    const char* enabled = std::getenv("RETROBOX_NATIVE");
+inline bool enabledFor(const char* key, const std::string& name) {
+    const char* enabled = std::getenv(key);
     return enabled && !name.empty() &&
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") == std::string::npos &&
         std::string(enabled).find(":" + name + ":") != std::string::npos;
 }
+
+inline bool isNative(const std::string& name) { return enabledFor("RETROBOX_NATIVE", name); }
+inline bool snapshots(const std::string& name) { return enabledFor("RETROBOX_SNAPSHOTS", name); }
 
 // Keep Both must not install the server copy on the strength of an unrelated
 // upload receipt. RomM SaveSchema calls this field rom_id, not attached_rom_id.

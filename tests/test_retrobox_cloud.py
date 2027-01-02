@@ -9,6 +9,7 @@ BOX = Path(__file__).resolve().parents[1] / "modules/repo/retrobox"
 
 def load(name):
     spec = importlib.util.spec_from_file_location(name, BOX / (name + ".py"))
+    assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -101,7 +102,7 @@ class Cloud(unittest.TestCase):
             commands = {e.findtext("name"):e.findtext("command") for e in entries.iter("system")}
             for system in names:
                 self.assertEqual(commands[system], f"/app/bin/retrobox-native {system} %RETROBOXID% %ROM%")
-            self.assertIn("%EMULATOR_RETROARCH%", commands["nes"])
+            self.assertEqual(commands["nes"], "/app/bin/retrobox-native nes %RETROBOXID% %ROM%")
 
     def test_psp_dispatch_save_only_and_unlinked_rejection(self):
         profile = self.root / "pc"

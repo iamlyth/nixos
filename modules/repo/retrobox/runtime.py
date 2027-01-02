@@ -9,6 +9,11 @@ from xml.etree import ElementTree as ET
 CATALOG = json.loads(Path(__file__).with_name("systems.json").read_text())
 
 
+def snapshot_systems(systems):
+    # Only arcade needs legacy sync for core-specific scores and resume states.
+    return [name for name in systems if "arcade" not in CATALOG[name]]
+
+
 def prepare(home, roms, server, bundle, systems, tv):
     if not systems or set(systems) - CATALOG.keys():
         raise ValueError("Unknown or empty Retrobox system selection")
@@ -43,13 +48,8 @@ def prepare(home, roms, server, bundle, systems, tv):
             theme = "neogeo" if name.startswith("neogeo") else "arcade"
             ET.SubElement(system, "theme").text = name if "flycast" in entry["arcade"] else theme
             continue
-        if "native" in entry:
-            label = entry.get("core", entry["native"])
-            command = f"{bundle}/bin/retrobox-native {name} %RETROBOXID% %ROM%"
-        else:
-            # Sigil detects this placeholder and parses the libretro filename.
-            label = entry["core"]
-            command = f"%EMULATOR_RETROARCH% -L {bundle}/cores/{label}_libretro.so %ROM%"
+        label = entry.get("core") or entry["native"]
+        command = f"{bundle}/bin/retrobox-native {name} %RETROBOXID% %ROM%"
         ET.SubElement(system, "command", label=label).text = command
         ET.SubElement(system, "platform").text = name
         ET.SubElement(system, "theme").text = name
@@ -115,9 +115,13 @@ def main():
     tv = args[:1] == ["--wolf"]
     if tv:
         args = args[1:]
-    if args and (len(args) != 3 or args[0] != "--recover-save" or args[1] not in config["systems"]
-                 or "native" not in CATALOG[args[1]] or not args[2].isascii() or not args[2].isdigit()):
-        sys.exit("Usage: retrobox [--wolf] [--recover-save SYSTEM ROM_ID]")
+    if args:
+        recover_save = len(args) == 3 and args[0] == "--recover-save"
+        resolve_save = (len(args) == 4 and args[0] == "--resolve-save" and args[3] in ("local", "cloud")
+                        and args[1] in snapshot_systems(config["systems"]))
+        if (not (recover_save or resolve_save) or args[1] not in config["systems"]
+                or not args[2].isascii() or not args[2].isdigit()):
+            sys.exit("Usage: retrobox [--wolf] [--recover-save SYSTEM ROM_ID | --resolve-save SYSTEM ROM_ID local|cloud]")
     root = Path.home() if tv else Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     home = root / "retrobox"
     library = Path(config["library"]) if config["library"] else home / "ROMs"
@@ -136,7 +140,13 @@ def main():
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from native import recover
             try:
-                recover(home / "native" / args[1] / args[2])
+                game = home / "native" / args[1] / args[2]
+                if args[0] == "--resolve-save":
+                    from portable import resolve
+                    resolve(game, args[3])
+                    print("Saved choice for this conflict. Restart Retrobox and launch the game to apply it.")
+                    return
+                recover(game)
             except (ValueError, OSError) as error:
                 sys.exit(f"Retrobox: {error}")
             print("Recovered locally. Check the save before syncing with RomM.")
@@ -149,6 +159,7 @@ def main():
             env["RETROBOX_CONTROLS"] = config["controls"]
         native = [s for s in config["systems"] if "native" in CATALOG[s]]
         env["RETROBOX_NATIVE"] = ":" + ":".join(native) + ":"
+        env["RETROBOX_SNAPSHOTS"] = ":" + ":".join(snapshot_systems(config["systems"])) + ":"
         env["RETROBOX_DEVICE"] = "Retrobox / " + config["host"] + (" / Wolf" if tv else "")
         env.pop("RETROBOX_READ_ONLY", None)
         env.pop("RETROBOX_COLLECTION_ID", None)
